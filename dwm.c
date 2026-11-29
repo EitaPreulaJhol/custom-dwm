@@ -648,6 +648,18 @@ taskcolorfree(int t)
 	memset(&taskcolors[t], 0, sizeof taskcolors[t]);
 }
 
+/* The accent scheme with task t's colour as foreground: the frames of the
+ * bar's active task, tag and taskbar entry. Only drw_rect() uses it. */
+static void
+setaccent(int t)
+{
+	static Clr scm[3];
+
+	memcpy(scm, scheme[SchemeAccent], sizeof scm);
+	scm[ColFg].pixel = taskpixel(t, scm[ColFg].pixel);
+	drw_setscheme(drw, scm);
+}
+
 /* The focused border (SchemeSel) takes the colour of the client's task. */
 static void
 setframeborder(Client *c, int schemeidx)
@@ -1716,7 +1728,7 @@ drawtag(Monitor *m, unsigned int i, int x, unsigned int occ, unsigned int urg)
 	}
 
 	if (selected) {
-		drw_setscheme(drw, scheme[SchemeAccent]);
+		setaccent(seltask);
 		drw_rect(drw, x, 0, w, 1, 1, 0);
 		drw_rect(drw, x, bh - 1, w, 1, 1, 0);
 		drw_rect(drw, x, 0, 1, bh, 1, 0);
@@ -1770,7 +1782,7 @@ drawtaskcell(Monitor *m, int i, int x, const unsigned int *occ)
 	}
 
 	if (selected) {
-		drw_setscheme(drw, scheme[SchemeAccent]);
+		setaccent(i);
 		drw_rect(drw, x, 0, w, 1, 1, 0);
 		drw_rect(drw, x, bh - 1, w, 1, 1, 0);
 		drw_rect(drw, x, 0, 1, bh, 1, 0);
@@ -1916,7 +1928,7 @@ drawtask(Monitor *m, Client *c, int *x, int cap)
 	drw_text(drw, tx, 0, textwidth(" "), bh, 0, " ", 0);
 
 	if (focused) {
-		drw_setscheme(drw, scheme[SchemeAccent]);
+		setaccent(c->task);
 		drw_rect(drw, x0, 0, w, 1, 1, 0);
 		drw_rect(drw, x0, bh - 1, w, 1, 1, 0);
 		drw_rect(drw, x0, 0, 1, bh, 1, 0);
@@ -6962,6 +6974,7 @@ settaskcolor(int t, const char *hex)
 	if (c && c->task == t)
 		setframeborder(c, c->isurgent ? SchemeUrg : SchemeSel);
 	outlineupdate();
+	drawbars();
 	XSync(dpy, False);
 }
 

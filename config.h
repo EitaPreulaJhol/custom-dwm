@@ -60,7 +60,8 @@ static const char *tags[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" 
 static const char *deftasks[] = { "main" };
 
 /* Shift+Button3 on a task opens a colour picker for the border of that
- * task's windows (focus outline and focused border): these swatches, or any
+ * task's windows (focus outline and focused border) and the bar's frames
+ * while it is active: these swatches, or any
  * #rrggbb typed in it; "default" goes back to col_accent. Kept in
  * ~/.dwm/tasks. */
 static const char *taskpalette[] = {

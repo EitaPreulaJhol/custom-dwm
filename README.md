@@ -44,7 +44,8 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   are kept in `~/.dwm/tasks` (one per line); `deftasks` in `config.h` is only
   the initial list. `Shift+Button3` on a task opens a colour picker for the
   border of that task's windows (the focus outline, and the focused border
-  when `borderpx` > 0) on all of its tags: a swatch of `taskpalette` in
+  when `borderpx` > 0) on all of its tags, also used for the bar's frames
+  around the active task, the viewed tag and the focused taskbar entry: a swatch of `taskpalette` in
   `config.h`, any `#rrggbb` typed in it (`Return` applies, `Delete` goes back
   to the default orange, `Escape` or a click elsewhere closes it), or
   `dwm-msg taskcolor '#rrggbb' [task]`. The colour is kept next to the label

@@ -1,9 +1,9 @@
 #!/bin/sh
 # Per-task border colour: read from ~/.dwm/tasks, the focus outline of each
-# task's windows, the Shift+Button3 picker on a task cell (hex typed, a
-# swatch clicked, Delete, Escape, a click elsewhere), the IPC taskcolor
-# command and get_tasks, inserting/removing tasks and restart. Exits non-zero
-# on failure.
+# task's windows and the bar's frames, the Shift+Button3 picker on a task
+# cell (hex typed, a swatch clicked, Delete, Escape, a click elsewhere), the
+# IPC taskcolor command and get_tasks, inserting/removing tasks and restart.
+# Exits non-zero on failure.
 set -u
 
 make -s clean all || exit 1
@@ -69,6 +69,13 @@ outline() {
 	set -- $(geom dwm-focus-outline)
 	[ $# -eq 4 ] && pixel "$1" $(($2 + $4 / 2)) || echo none
 }
+# runs of colour $1 (#RRGGBB) on the bar's top row: the frames of the
+# active task cell, the viewed tag and the focused taskbar entry
+barruns() {
+	import -window root -crop 1366x1+0+0 -depth 8 txt:- 2>/dev/null \
+	| awk -F'[,:]' -v c="$1" 'index($0, c) {x = $1 + 0; if (x != last + 1) n++; last = x}
+		END {print n + 0}'
+}
 picker() { [ -n "$(geom dwm-colorpicker)" ] && echo open || echo closed; }
 # Shift+Button3 at bar x (x 12: the first task cell)
 pick() {
@@ -103,8 +110,11 @@ check "main: default accent outline" "#FF8C00" "$(outline)"
 key ctrl+super+2
 W2=$(open two)
 check "work: green outline" "#00FF00" "$(outline)"
+check "work: task, tag and entry frames green in the bar" 3 "$(barruns '#00FF00')"
+check "work: no orange frame in the bar" 0 "$(barruns '#FF8C00')"
 key ctrl+super+1
 check "back in main: accent again" "#FF8C00" "$(outline)"
+check "main: orange frames in the bar" 3 "$(barruns '#FF8C00')"
 
 # 3. Shift+Button3 on the main cell opens the picker; a hex typed + Return
 pick 12
@@ -115,6 +125,7 @@ sleep 0.2
 key Return
 check "picker closed after Return" closed "$(picker)"
 check "main outline now blue" "#1E88E5" "$(outline)"
+check "main: bar frames follow the new colour" 3 "$(barruns '#1E88E5')"
 check "tasks file has the colour" "main=#1e88e5,work=#00ff00,odd=not-a-colour," "$(tasksfile)"
 
 # 4. Escape keeps it; Delete goes back to the default
@@ -126,6 +137,7 @@ check "Escape keeps the colour" "#1E88E5" "$(outline)"
 pick 12
 key Delete
 check "Delete: default outline" "#FF8C00" "$(outline)"
+check "Delete: bar frames orange again" 3 "$(barruns '#FF8C00')"
 check "Delete: no colour in the file" "main,work=#00ff00,odd=not-a-colour," "$(tasksfile)"
 
 # 5. a click on a swatch (2nd: #e53935), and arrows + Return (1st row, 3rd)
