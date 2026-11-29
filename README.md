@@ -248,6 +248,11 @@ through the tree, resize, restart, empty containers); `test/ipc.sh` covers
 the IPC socket and `dwm-msg`, the urgent task label with `Mod+u`, and the
 overview.
 
+The audit job (`test/audit.sh`) checks the sources and scripts for network
+and telemetry primitives, unexpected `exec` callers, URLs, zero-width
+characters and tracked binaries. The build job compiles twice and compares
+the hashes, so the same checkout must produce the same bytes.
+
 ## Files
 
 | Path | Purpose |

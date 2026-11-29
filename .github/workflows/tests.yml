@@ -54,6 +54,21 @@ jobs:
             echo "::error::the build has warnings"
             exit 1
           fi
+      - name: reproducible build
+        run: |
+          sha256sum dwm dwm-msg > /tmp/build.sha256
+          docker run --rm -v "$PWD":/src -w /src dwm-test:local \
+            sh -c 'make clean all >/dev/null'
+          sha256sum -c /tmp/build.sha256
+
+  # Source audit: no network/telemetry primitives, URLs, hidden executors,
+  # zero-width characters or tracked binaries.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: test/audit.sh
+        run: sh test/audit.sh
 
   # Each test script runs dwm in its own Xvfb inside the container and
   # exits non-zero on failure; its /out (reports, screenshots) is kept.
