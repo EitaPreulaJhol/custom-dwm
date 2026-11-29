@@ -45,6 +45,9 @@
 #ifdef XINERAMA
 #include <X11/extensions/Xinerama.h>
 #endif /* XINERAMA */
+#ifdef PRESENT
+#include <X11/extensions/Xpresent.h>
+#endif /* PRESENT */
 #include <X11/Xft/Xft.h>
 
 #include "drw.h"
@@ -62,6 +65,7 @@
                                && ((C)->tags & (C)->mon->tagset[(C)->mon->seltags]))
 #define ISVISIBLE(C)            (ONVIEW(C) && (cleaningup || !(C)->minimized))
 #define MOUSEMASK               (BUTTONMASK|PointerMotionMask)
+#define VSYNCTIMEOUT            100 /* ms without a vblank before a drag stops waiting */
 #define WIDTH(X)                ((X)->w)
 #define HEIGHT(X)               ((X)->h)
 #define TAGMASK                 ((1 << LENGTH(tags)) - 1)
@@ -323,6 +327,7 @@ static void motionnotify(XEvent *e);
 static void movedir(const Arg *arg);
 static void movemouse(const Arg *arg);
 static void dragmove(Client *c);
+static Bool dragpred(Display *d, XEvent *ev, XPointer arg);
 static void dragresize(Client *c, int anchor);
 static void swapclients(Monitor *m, Client *a, Client *b);
 static Client *nexttiled(Client *c);
@@ -429,6 +434,10 @@ static void updatetitle(Client *c);
 static void updatewindowtype(Client *c);
 static void updatewmhints(Client *c);
 static void view(const Arg *arg);
+static int vsyncdefer(Client *c, Time t);
+static int vsyncdone(XEvent *ev);
+static void vsyncinit(void);
+static void vsyncreset(void);
 static Client *wintoclient(Window w);
 static Monitor *wintomon(Window w);
 static Client *wintosystrayicon(Window w);
@@ -510,6 +519,15 @@ static int outlinetabvalid;
 static XRectangle outlinetab;
 /* task overview (overview()) */
 static Window ovwin;
+/* vblank pacing of interactive move/resize (Present extension) */
+static int presentop = -1;      /* Present major opcode, -1: throttle instead */
+static Window vsyncwin = None;  /* unmapped 1x1 window: its position picks the CRTC */
+#ifdef PRESENT
+static int vsyncx = -1, vsyncy = -1;
+static unsigned int vsyncserial;
+#endif /* PRESENT */
+static int vsyncarmed;
+static Time vsynclast;
 static int ovactive, ovtask, ovtag, ovx, ovy, ovw, ovh;
 static int ovlw, ovcw, ovicons; /* label column, cell width, icons per cell */
 
@@ -925,6 +943,8 @@ cleanup(void)
 		drw_scm_free(drw, scheme[i], 3);
 	free(scheme);
 	XDestroyWindow(dpy, wmcheckwin);
+	if (vsyncwin)
+		XDestroyWindow(dpy, vsyncwin);
 	if (xic)
 		XDestroyIC(xic);
 	if (xim)
@@ -2778,14 +2798,33 @@ tiledat(Monitor *m, Client *c, int x, int y)
  * swaps places with the tiled window under the pointer, or moves to the
  * monitor under it (i3 drag-to-reposition). The focus outline follows the
  * drop target while dragging. */
+/* The events a move/resize drag handles; the rest wait in the queue. */
+Bool
+dragpred(Display *d, XEvent *ev, XPointer arg)
+{
+	(void)d;
+	(void)arg;
+	switch (ev->type) {
+	case ButtonPress:
+	case ButtonRelease:
+	case MotionNotify:
+	case Expose:
+	case ConfigureRequest:
+	case MapRequest:
+		return True;
+	case GenericEvent:
+		return presentop >= 0 && ev->xcookie.extension == presentop;
+	}
+	return False;
+}
+
 void
 dragmove(Client *c)
 {
-	int x, y, ocx, ocy, nx, ny, tiled;
+	int x, y, ocx, ocy, nx, ny, px = 0, py = 0, pending = 0, tiled;
 	Client *t;
 	Monitor *m;
 	XEvent ev;
-	Time lasttime = 0;
 
 	if (!c || c->isfullscreen) /* no support moving fullscreen windows by mouse */
 		return;
@@ -2800,23 +2839,37 @@ dragmove(Client *c)
 		XUngrabPointer(dpy, CurrentTime);
 		return;
 	}
+	vsyncreset();
 	do {
-		XMaskEvent(dpy, MOUSEMASK|ExposureMask|SubstructureRedirectMask, &ev);
+		XIfEvent(dpy, &ev, dragpred, NULL);
 		switch(ev.type) {
 		case ConfigureRequest:
 		case Expose:
 		case MapRequest:
 			handler[ev.type](&ev);
-			break;
+			continue;
 		case MotionNotify:
-			if ((ev.xmotion.time - lasttime) <= (1000 / refreshrate))
-				continue;
-			lasttime = ev.xmotion.time;
 			if (tiled)
-				break;
-
-			nx = ocx + (ev.xmotion.x - x);
-			ny = ocy + (ev.xmotion.y - y);
+				continue;
+			px = ev.xmotion.x_root;
+			py = ev.xmotion.y_root;
+			pending = 1;
+			if (vsyncdefer(c, ev.xmotion.time))
+				continue;
+			break;
+		case GenericEvent:
+			if (!vsyncdone(&ev))
+				continue;
+			break;
+		case ButtonRelease: /* the final position is never dropped */
+			break;
+		default:
+			continue;
+		}
+		if (pending) {
+			pending = 0;
+			nx = ocx + (px - x);
+			ny = ocy + (py - y);
 			if (abs(selmon->wx - nx) < snap)
 				nx = selmon->wx;
 			else if (abs((selmon->wx + selmon->ww) - (nx + WIDTH(c))) < snap)
@@ -2826,7 +2879,6 @@ dragmove(Client *c)
 			else if (abs((selmon->wy + selmon->wh) - (ny + HEIGHT(c))) < snap)
 				ny = selmon->wy + selmon->wh - HEIGHT(c);
 			resize(c, nx, ny, c->w, c->h, 1);
-			break;
 		}
 	} while (ev.type != ButtonRelease);
 	XUngrabPointer(dpy, CurrentTime);
@@ -3583,11 +3635,10 @@ void
 dragresize(Client *c, int anchor)
 {
 	int x, y, ocx, ocy, ocw, och, nx, ny, nw, nh, px, py;
-	int offx = 0, offy = 0, given = anchor != 0;
+	int offx = 0, offy = 0, given = anchor != 0, pending = 0;
 	int dl, dr, dt, db, near_left, near_right, near_top, near_bottom, edges;
 	Monitor *m;
 	XEvent ev;
-	Time lasttime = 0;
 
 	if (!c)
 		return;
@@ -3651,25 +3702,38 @@ dragresize(Client *c, int anchor)
 	} else
 		XWarpPointer(dpy, None, root, 0, 0, 0, 0, nx, ny);
 
+	px = py = 0;
+	vsyncreset();
 	do {
-		XMaskEvent(dpy, MOUSEMASK|ExposureMask|SubstructureRedirectMask, &ev);
+		XIfEvent(dpy, &ev, dragpred, NULL);
 		switch(ev.type) {
 		case ConfigureRequest:
 		case Expose:
 		case MapRequest:
 			handler[ev.type](&ev);
-			break;
+			continue;
 		case MotionNotify:
-			if ((ev.xmotion.time - lasttime) <= (1000 / refreshrate))
+			px = ev.xmotion.x_root + offx;
+			py = ev.xmotion.y_root + offy;
+			pending = 1;
+			if (vsyncdefer(c, ev.xmotion.time))
 				continue;
-			lasttime = ev.xmotion.time;
-
+			break;
+		case GenericEvent:
+			if (!vsyncdone(&ev))
+				continue;
+			break;
+		case ButtonRelease: /* the final size is never dropped */
+			break;
+		default:
+			continue;
+		}
+		if (pending) {
+			pending = 0;
 			nx = ocx;
 			ny = ocy;
 			nw = ocw;
 			nh = och;
-			px = ev.xmotion.x_root + offx;
-			py = ev.xmotion.y_root + offy;
 			if (anchor & RLeft) {
 				nx = px;
 				nw = ocx + ocw - nx;
@@ -3706,7 +3770,6 @@ dragresize(Client *c, int anchor)
 			}
 			if (c->isfloating)
 				resize(c, nx, ny, nw, nh, 1);
-			break;
 		}
 	} while (ev.type != ButtonRelease);
 	XUngrabPointer(dpy, CurrentTime);
@@ -4253,6 +4316,7 @@ setup(void)
 	updatebars();
 	updatestatus();
 	/* supporting window for NetWMCheck */
+	vsyncinit();
 	wmcheckwin = XCreateSimpleWindow(dpy, root, 0, 0, 1, 1, 0, 0, 0);
 	XChangeProperty(dpy, wmcheckwin, netatom[NetWMCheck], XA_WINDOW, 32,
 		PropModeReplace, (unsigned char *) &wmcheckwin, 1);
@@ -6342,6 +6406,103 @@ wintomon(Window w)
 	if (wintodeco(w, &m))
 		return m;
 	return selmon;
+}
+
+/* Interactive move/resize follows the monitor's vblank: each pointer
+ * motion only records the new geometry, and it is applied when the X
+ * server reports the next vblank (PresentCompleteNotify for a
+ * PresentNotifyMSC request). The request goes to vsyncwin, an unmapped
+ * 1x1 window moved to the centre of the monitor holding the client, so
+ * the server picks that monitor's CRTC. Without Present the geometry is
+ * applied at most refreshrate times per second instead. */
+void
+vsyncinit(void)
+{
+#ifdef PRESENT
+	int ev, err, major = 1, minor = 0;
+	XSetWindowAttributes wa;
+
+	presentop = -1;
+	if (!vsync || !XPresentQueryExtension(dpy, &presentop, &ev, &err)
+	|| !XPresentQueryVersion(dpy, &major, &minor)) {
+		presentop = -1;
+		return;
+	}
+	wa.override_redirect = True;
+	vsyncwin = XCreateWindow(dpy, root, 0, 0, 1, 1, 0, CopyFromParent,
+		InputOutput, CopyFromParent, CWOverrideRedirect, &wa);
+	XPresentSelectInput(dpy, vsyncwin, PresentCompleteNotifyMask);
+#endif /* PRESENT */
+}
+
+/* A new drag: forget the vblank requested by the previous one (its late
+ * CompleteNotify no longer matches vsyncserial). */
+void
+vsyncreset(void)
+{
+	vsyncarmed = 0;
+	vsynclast = 0;
+}
+
+/* Called with the time of each pointer motion of a drag: returns 1 to
+ * hold the new geometry until vsyncdone(), 0 to apply it now. */
+int
+vsyncdefer(Client *c, Time t)
+{
+#ifdef PRESENT
+	Monitor *m;
+	int x, y;
+
+	if (presentop >= 0) {
+		if (vsyncarmed && t - vsynclast < VSYNCTIMEOUT)
+			return 1;
+		m = recttomon(c->x, c->y, c->w, c->h);
+		x = m->mx + m->mw / 2;
+		y = m->my + m->mh / 2;
+		if (x != vsyncx || y != vsyncy) {
+			XMoveWindow(dpy, vsyncwin, x, y);
+			vsyncx = x;
+			vsyncy = y;
+		}
+		/* divisor 1, remainder 0: the first vblank after the current one */
+		XPresentNotifyMSC(dpy, vsyncwin, ++vsyncserial, 0, 1, 0);
+		vsynclast = t;
+		if (vsyncarmed) /* the last vblank never came (CRTC off?) */
+			return 0;
+		vsyncarmed = 1;
+		return 1;
+	}
+#endif /* PRESENT */
+	if (t - vsynclast <= (Time)(1000 / refreshrate))
+		return 1;
+	vsynclast = t;
+	return 0;
+}
+
+/* Whether ev is the vblank the current drag waits for. */
+int
+vsyncdone(XEvent *ev)
+{
+#ifdef PRESENT
+	XPresentCompleteNotifyEvent *ce;
+	int ours = 0;
+
+	if (presentop < 0 || ev->type != GenericEvent
+	|| ev->xcookie.extension != presentop
+	|| !XGetEventData(dpy, &ev->xcookie))
+		return 0;
+	ce = ev->xcookie.data;
+	if (ev->xcookie.evtype == PresentCompleteNotify
+	&& vsyncarmed && ce->serial_number == vsyncserial) {
+		vsyncarmed = 0;
+		ours = 1;
+	}
+	XFreeEventData(dpy, &ev->xcookie);
+	return ours;
+#else
+	(void)ev;
+	return 0;
+#endif /* PRESENT */
 }
 
 /* There's no way to check accesses to destroyed windows, thus those cases are

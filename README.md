@@ -113,7 +113,9 @@ make
 Dependencies: `libx11-dev`, `libxext-dev`, `libxft-dev`,
 `libxinerama-dev`, `libfontconfig1-dev`, `libpng-dev` (icon theme lookup,
 with the bundled `nanosvg/` for SVG icons; comment `ICONTHEME*` in
-`config.mk` to build without it).
+`config.mk` to build without it), `libxpresent-dev` (move/resize by mouse
+paced to the monitor's vblank; comment `PRESENT*` in `config.mk` to build
+without it).
 
 ```sh
 make install

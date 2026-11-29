@@ -27,12 +27,17 @@ FREETYPEINC = /usr/include/freetype2
 ICONTHEMELIBS  = -lpng -lm
 ICONTHEMEFLAGS = -DICONTHEME
 
+# vblank-paced move/resize by mouse (Present extension), comment to build
+# without it; dwm then throttles at refreshrate (config.h)
+PRESENTLIBS  = -lXpresent
+PRESENTFLAGS = -DPRESENT
+
 # includes and libs
 INCS = -I${X11INC} -I${FREETYPEINC}
-LIBS = -L${X11LIB} -lX11 -lXext ${XINERAMALIBS} ${FREETYPELIBS} ${ICONTHEMELIBS}
+LIBS = -L${X11LIB} -lX11 -lXext ${XINERAMALIBS} ${FREETYPELIBS} ${ICONTHEMELIBS} ${PRESENTLIBS}
 
 # flags
-CPPFLAGS = -D_DEFAULT_SOURCE -D_BSD_SOURCE -D_XOPEN_SOURCE=700L -DVERSION=\"${VERSION}\" ${XINERAMAFLAGS} ${ICONTHEMEFLAGS}
+CPPFLAGS = -D_DEFAULT_SOURCE -D_BSD_SOURCE -D_XOPEN_SOURCE=700L -DVERSION=\"${VERSION}\" ${XINERAMAFLAGS} ${ICONTHEMEFLAGS} ${PRESENTFLAGS}
 #CFLAGS   = -g -std=c99 -pedantic -Wall -O0 ${INCS} ${CPPFLAGS}
 CFLAGS   = -std=c99 -pedantic -Wall -Wno-deprecated-declarations -Os ${INCS} ${CPPFLAGS}
 LDFLAGS  = ${LIBS}
