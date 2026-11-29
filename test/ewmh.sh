@@ -2,7 +2,8 @@
 # EWMH/Motif support and the newer interactions: frame extents, windows with
 # client-side decorations, ARGB frames, floating window types, desktops,
 # close/move/resize requests, demands-attention, no workspace back-and-forth,
-# drag-to-swap, many windows in a tabbed layout and icon theme fallback.
+# drag-to-swap, many windows in a tabbed layout, icon theme fallback and the
+# absolute-path restrictions.
 # Exits non-zero on failure.
 set -u
 
@@ -21,6 +22,28 @@ mkdir -p "$HOME/.local/share/icons/hicolor/scalable/apps"
 cat >"$HOME/.local/share/icons/hicolor/scalable/apps/svgtest.svg" <<'SVG'
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
   <rect x="0" y="0" width="48" height="48" rx="6" fill="#0000ff"/>
+</svg>
+SVG
+
+# An absolute Icon= inside the icon dir, and paths outside it that must be
+# ignored (from a .desktop file and directly from WM_CLASS).
+mkdir -p "$HOME/.local/share/applications"
+cat >"$HOME/.local/share/icons/hicolor/scalable/apps/absicon.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <rect x="0" y="0" width="48" height="48" fill="#00ff00"/>
+</svg>
+SVG
+printf '[Desktop Entry]\nIcon=%s/.local/share/icons/hicolor/scalable/apps/absicon.svg\n' "$HOME" \
+	>"$HOME/.local/share/applications/absicon.desktop"
+cat >/tmp/evilabs.svg <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <rect x="0" y="0" width="48" height="48" fill="#0000ff"/>
+</svg>
+SVG
+printf '[Desktop Entry]\nIcon=/tmp/evilabs.svg\n' >"$HOME/.local/share/applications/evilabs.desktop"
+cat >/tmp/classicon.svg <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <rect x="0" y="0" width="48" height="48" fill="#ffff00"/>
 </svg>
 SVG
 
@@ -208,6 +231,27 @@ FR=$(parent "$SV")
 FX=$(absx "$FR"); FY=$(absy "$FR")
 PIX=$(import -window root -crop 1x1+$((FX + 16))+$((FY + 9)) -depth 8 txt:- 2>/dev/null | sed -n 's/.*\(#[0-9A-Fa-f]\{6\}\).*/\1/p' | head -1)
 check "svg theme icon drawn in the title" "#0000FF" "$PIX"
+
+# 14. an absolute Icon= inside the icon directory is used
+AI=$(spawn ai AbsIcon)
+FR=$(parent "$AI")
+FX=$(absx "$FR"); FY=$(absy "$FR")
+PIX=$(import -window root -crop 1x1+$((FX + 16))+$((FY + 9)) -depth 8 txt:- 2>/dev/null | sed -n 's/.*\(#[0-9A-Fa-f]\{6\}\).*/\1/p' | head -1)
+check "absolute Icon= under the icon dir" "#00FF00" "$PIX"
+
+# 15. an absolute Icon= outside the icon dirs is ignored
+EA=$(spawn ea EvilAbs)
+FR=$(parent "$EA")
+FX=$(absx "$FR"); FY=$(absy "$FR")
+PIX=$(import -window root -crop 1x1+$((FX + 16))+$((FY + 9)) -depth 8 txt:- 2>/dev/null | sed -n 's/.*\(#[0-9A-Fa-f]\{6\}\).*/\1/p' | head -1)
+check "absolute Icon= outside the icon dirs ignored" no "$([ "$PIX" = "#0000FF" ] && echo yes || echo no)"
+
+# 16. an absolute path in WM_CLASS is not loaded as an icon
+CI=$(spawn ci /tmp/classicon.svg)
+FR=$(parent "$CI")
+FX=$(absx "$FR"); FY=$(absy "$FR")
+PIX=$(import -window root -crop 1x1+$((FX + 16))+$((FY + 9)) -depth 8 txt:- 2>/dev/null | sed -n 's/.*\(#[0-9A-Fa-f]\{6\}\).*/\1/p' | head -1)
+check "absolute path in WM_CLASS ignored" no "$([ "$PIX" = "#FFFF00" ] && echo yes || echo no)"
 
 import -window root /out/ewmh-end.png 2>/dev/null || true
 cat /tmp/dwm.log >>"$OUT"

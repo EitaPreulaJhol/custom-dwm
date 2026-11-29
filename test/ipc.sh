@@ -47,6 +47,10 @@ check() { # name expected actual
 has() { # name needle haystack
 	case "$3" in *"$2"*) pass "$1" ;; *) fail "$1: no '$2' in '$3'" ;; esac
 }
+alive() { # pid: running, not a zombie
+	s=$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')
+	[ -n "$s" ] && [ "${s#Z}" = "$s" ]
+}
 key() { xdotool key --clearmodifiers "$@"; sleep 0.3; }
 msg() { ./dwm-msg "$@"; }
 rootprop() { xprop -root -notype "$1" | sed -n 's/.* = //p'; }
@@ -97,6 +101,13 @@ check "unknown command" '{"success":false,"error":"unknown command"}' "$(msg fro
 msg frobnicate >/dev/null; check "dwm-msg exits 1 on failure" 1 "$?"
 check "bad tag" '{"success":false,"error":"no such tag"}' "$(msg view 11)"
 check "two commands on one line" '{"success":true}' "$(msg 'view 3; view 4')"
+
+# an overlong line is rejected and the connection closed, not executed
+LONG=$(awk 'BEGIN { for (i = 0; i < 4095; i++) printf "A" }')
+OUT2=$(msg "$LONG" 2>&1); RC=$?
+check "overlong line exits 1" 1 "$RC"
+has "overlong line error" 'line too long' "$OUT2"
+check "dwm alive after an overlong line" yes "$(alive "$DWM_PID" && echo yes || echo no)"
 check "both ran" 3 "$(curdesk)"
 msg view 1 >/dev/null
 msg exec xmessage -name viaipc -title viaipc 'from; ipc' >/dev/null 2>&1
@@ -194,6 +205,29 @@ xdotool mousemove $((OX + OW - 8 - 6)) $((OY + 8 + 18 + 4 + 9)) click 1
 sleep 0.4
 check "click goes to task 2 tag 10" 19 "$(curdesk)"
 check "click closed it" IsUnMapped "$(shown "$OV")"
+
+# 9. without XDG_RUNTIME_DIR the socket falls back to /tmp, still private
+kill -TERM "$DWM_PID"
+wait "$DWM_PID" 2>/dev/null
+unset XDG_RUNTIME_DIR
+./dwm >/tmp/dwm-tmp.log 2>&1 &
+DWM_PID=$!
+sleep 0.6
+SOCK=$(rootprop _DWM_IPC_SOCKET | tr -d '"')
+check "fallback socket path" "/tmp/dwm-$(id -u)-99.sock" "$SOCK"
+check "fallback socket mode" "srw-------" "$(ls -l "$SOCK" | cut -c1-10)"
+has "fallback socket works" '"num":1' "$(msg get_tasks)"
+
+# the peer check rejects another uid even when the file mode is opened
+if command -v su >/dev/null 2>&1 && id nobody >/dev/null 2>&1; then
+	chmod 666 "$SOCK"
+	OTHER=$(su -s /bin/sh nobody -c "/src/dwm-msg -s '$SOCK' get_tasks" 2>&1)
+	chmod 600 "$SOCK"
+	check "other uid cannot use the socket" no "$(case "$OTHER" in *'"num":'*) echo yes ;; *) echo no ;; esac)"
+	check "dwm alive after a rejected peer" yes "$(alive "$DWM_PID" && echo yes || echo no)"
+else
+	echo "SKIP other uid: su/nobody not available" >>"$OUT"
+fi
 
 echo "failures: $FAILS" >>"$OUT"
 cat /tmp/dwm.log >>"$OUT"

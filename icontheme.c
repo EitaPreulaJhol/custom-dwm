@@ -6,10 +6,13 @@
  * The current GTK icon theme (gtk-3.0 settings.ini) and the themes it
  * inherits are searched, then hicolor, then /usr/share/pixmaps. In each
  * theme a PNG (libpng) is preferred; otherwise an SVG (scalable or sized
- * directory) is rendered with nanosvg at the icon size.
+ * directory) is rendered with nanosvg at the icon size. Absolute Icon=
+ * paths are only accepted inside the XDG icon and pixmap directories, and
+ * class/instance names with a slash are ignored.
  */
 #ifdef ICONTHEME
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -240,22 +243,50 @@ loadfile(const char *path, int svg, int *w, int *h)
 	return svg ? loadsvg(path, w, h) : loadpng(path, w, h);
 }
 
-static unsigned long *
-findicon(const char *name, int *w, int *h)
+/* An absolute Icon= path must stay inside an XDG icon or pixmap directory:
+ * WM_CLASS/instance can also reach findicon(), and a client must not make
+ * dwm read arbitrary files. */
+static int
+iconpath(const char *path)
 {
-	char path[1536];
+	char base[PATH_MAX];
+	const char *p;
+	size_t len;
+	unsigned int b;
+
+	if (!path || path[0] != '/')
+		return 0;
+	for (b = 0; b < (unsigned int)nbases; b++) {
+		if (!realpath(bases[b], base))
+			continue;
+		len = strlen(base);
+		while (len > 1 && base[len - 1] == '/')
+			len--;
+		if (strncmp(path, base, len) || path[len] != '/')
+			continue;
+		p = path + len;
+		if (!strncmp(p, "/icons/", 7) || !strncmp(p, "/pixmaps/", 9))
+			return 1;
+	}
+	return 0;
+}
+
+static unsigned long *
+findicon(const char *name, int allowabs, int *w, int *h)
+{
+	char path[1536], resolved[PATH_MAX];
 	const char *ext;
 	unsigned long *p;
 	unsigned int b, t, s, k;
 
 	if (!name || !*name || strchr(name, '/')) {
-		if (!name || name[0] != '/' || !(ext = strrchr(name, '.')))
+		if (!allowabs || !name || name[0] != '/' || !(ext = strrchr(name, '.')))
 			return NULL;
-		if (!strcmp(ext, ".png"))
-			return loadfile(name, 0, w, h);
-		if (!strcmp(ext, ".svg"))
-			return loadfile(name, 1, w, h);
-		return NULL;
+		if (strcmp(ext, ".png") && strcmp(ext, ".svg"))
+			return NULL;
+		if (!realpath(name, resolved) || !iconpath(resolved))
+			return NULL;
+		return loadfile(resolved, !strcmp(ext, ".svg"), w, h);
 	}
 	for (t = 0; t < (unsigned int)nthemes; t++) {
 		for (s = 0; s < LENGTH(sizes); s++)
@@ -295,6 +326,14 @@ findicon(const char *name, int *w, int *h)
 	return NULL;
 }
 
+/* A class or instance with a slash could escape the applications/ and
+ * icons/ path lookups; skip it. */
+static int
+validname(const char *s)
+{
+	return s && *s && !strchr(s, '/');
+}
+
 /* Icon= of <name>.desktop in the XDG applications directories. */
 static int
 desktopicon(const char *name, char *out, size_t outsz)
@@ -329,24 +368,24 @@ iconthemelookup(const char *class, const char *instance, int *w, int *h)
 
 	if (nbases < 0)
 		initthemes();
-	if (class && *class) {
+	if (validname(class)) {
 		lower(class, names[n], sizeof names[0]);
 		n++;
 	}
-	if (instance && *instance) {
+	if (validname(instance)) {
 		lower(instance, names[n], sizeof names[0]);
 		n++;
 	}
-	if (class && *class)
+	if (validname(class))
 		snprintf(names[n++], sizeof names[0], "%s", class);
-	if (instance && *instance)
+	if (validname(instance))
 		snprintf(names[n++], sizeof names[0], "%s", instance);
 	for (i = 0; i < n; i++)
 		if (desktopicon(names[i], icon, sizeof icon)
-		&& (p = findicon(icon, w, h)))
+		&& (p = findicon(icon, 1, w, h)))
 			return p;
 	for (i = 0; i < n; i++)
-		if ((p = findicon(names[i], w, h)))
+		if ((p = findicon(names[i], 0, w, h)))
 			return p;
 	return NULL;
 }

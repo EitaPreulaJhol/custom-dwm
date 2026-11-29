@@ -286,6 +286,8 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 		line++;
 	/* exec and renametask take the rest of the line as is */
 	if (!strncmp(line, "exec ", 5)) {
+		if (!ipcexec)
+			return "exec is disabled";
 		for (rest = line + 5; *rest == ' '; rest++);
 		if (!*rest)
 			return "exec needs a command";
@@ -606,8 +608,17 @@ ipcread(int i)
 	cl->buf[cl->len] = '\0';
 	fd = cl->fd;
 	while ((nl = strchr(cl->buf, '\n')) || cl->len >= sizeof cl->buf - 1) {
-		if (!nl) /* an overlong line: drop it */
-			nl = cl->buf + cl->len - 1;
+		static const char toolong[] =
+			"{\"success\":false,\"error\":\"line too long\"}\n";
+
+		if (!nl) {
+			/* an overlong line: reject it instead of executing a
+			 * truncated command, then close the connection */
+			if (!ipcsend(i, toolong, sizeof toolong - 1))
+				break; /* ipcsend already dropped the client */
+			ipcdrop(i);
+			break;
+		}
 		*nl = '\0';
 		line = ecalloc(1, strlen(cl->buf) + 1);
 		strcpy(line, cl->buf);
@@ -657,13 +668,36 @@ ipcread(int i)
 	free(data.s);
 }
 
+/* The socket is for this user only: check the peer's credentials where the
+ * platform provides them, not only the file mode. */
+static int
+ipcpeerok(int fd)
+{
+#if defined(__linux__) && defined(SO_PEERCRED)
+	/* struct ucred's layout, without requiring _GNU_SOURCE */
+	struct peercred {
+		pid_t pid;
+		uid_t uid;
+		gid_t gid;
+	} cred;
+	socklen_t len = sizeof cred;
+
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0)
+		return 0;
+	return cred.uid == getuid();
+#else
+	(void)fd;
+	return 1;
+#endif
+}
+
 static void
 ipcaccept(void)
 {
 	int fd;
 
 	while ((fd = accept(ipcfd, NULL, NULL)) >= 0) {
-		if (nipcclients >= IPCMAXCLIENTS) {
+		if (nipcclients >= IPCMAXCLIENTS || !ipcpeerok(fd)) {
 			close(fd);
 			continue;
 		}
@@ -717,6 +751,7 @@ ipcsetup(void)
 	struct sockaddr_un sa;
 	const char *rt = getenv("XDG_RUNTIME_DIR"), *disp = DisplayString(dpy), *d;
 	char name[64];
+	mode_t mask;
 	size_t k = 0;
 
 	/* "host:1.0" -> "host_1.0" */
@@ -738,12 +773,16 @@ ipcsetup(void)
 	sa.sun_family = AF_UNIX;
 	snprintf(sa.sun_path, sizeof sa.sun_path, "%s", ipcpath);
 	unlink(ipcpath); /* left by a crashed dwm, or the one before a restart */
+	/* the socket must be private from the moment it exists, even in /tmp */
+	mask = umask(077);
 	if (bind(ipcfd, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(ipcfd, 16) < 0) {
+		umask(mask);
 		fprintf(stderr, "dwm: ipc %s: %s\n", ipcpath, strerror(errno));
 		close(ipcfd);
 		ipcfd = -1;
 		return;
 	}
+	umask(mask);
 	chmod(ipcpath, 0600);
 	setenv("DWM_SOCKET", ipcpath, 1);
 	XChangeProperty(dpy, root, XInternAtom(dpy, "_DWM_IPC_SOCKET", False),

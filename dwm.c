@@ -5788,6 +5788,7 @@ updatesystray(void)
 		}
 		else {
 			fprintf(stderr, "dwm: unable to obtain system tray.\n");
+			XDestroyWindow(dpy, systray->win);
 			free(systray);
 			systray = NULL;
 			return;

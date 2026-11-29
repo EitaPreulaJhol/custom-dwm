@@ -122,6 +122,13 @@ show or hide the task overview (Mod\-o).
 .TP
 .BI "exec " "command line"
 run it with /bin/sh; the rest of the line, ';' included, is the command.
+.P
+The
+.B exec
+command can be disabled at build time by setting
+.B ipcexec
+to 0 in
+.BR config.h .
 .TP
 .BR restart ", " exit
 restart dwm in place, or quit.

@@ -80,6 +80,7 @@ static const int lockfullscreen = 1; /* 1 will force focus on the fullscreen win
 static const int refreshrate = 120;  /* refresh rate (per second) for client move/resize */
 static const int autobackandforth = 0; /* 1: Mod+N on the current tag goes back (i3 workspace_auto_back_and_forth) */
 static const int taskbackandforth = 1; /* 1: Mod+Ctrl+N on the active task goes back to the previous task */
+static const int ipcexec = 1; /* 1: allow the IPC "exec" command (dwm-msg exec) */
 
 
 /* key definitions */

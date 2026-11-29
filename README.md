@@ -55,7 +55,8 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   per line and answers with one line of JSON: queries (`get_tree`,
   `get_tasks`, `get_tags`, `get_windows`, `get_focused`), commands
   (`focus left`, `move up`, `split v`, `layout tabbed`, `view 3`,
-  `task work`, `newtask name`, `exec cmd`, `resize grow width`, ...) and
+  `task work`, `newtask name`, `exec cmd` (set `ipcexec = 0` in
+  `config.h` to disable it), `resize grow width`, ...) and
   `subscribe focus tag task window tree mode` for a stream of events.
   `dwm-msg` is the client (`dwm-msg get_tree`, `dwm-msg subscribe focus`);
   see `dwm-msg(1)`.
