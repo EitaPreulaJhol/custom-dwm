@@ -16,7 +16,10 @@ or else the icon theme's PNG or SVG icon for its class) and its title. The focus
 gets a 2px orange outline, drawn by dwm itself on an input-transparent
 overlay. Windows that draw their own decorations (no decorations in
 .BR _MOTIF_WM_HINTS )
-get no title bar. Windows with
+get no title bar, and none does with
+.B showtitlebar
+set to 0 in config.h (the title strips of stacked and tabbed containers
+stay). Windows with
 a 32-bit (ARGB) visual get a frame of the same depth, so their transparency
 works with a compositor.
 .P

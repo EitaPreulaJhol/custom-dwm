@@ -559,13 +559,14 @@ struct NumTags { char limitexceeded[LENGTH(tags) > 31 ? -1 : 1]; };
 
 /* function implementations */
 
-/* Title bar height for c if it is (not) floating: none when fullscreen,
- * when the client draws its own decorations, or when it is tiled in a
- * stacked/tabbed container, whose title strip shows it instead. */
+/* Title bar height for c if it is (not) floating: none when they are off
+ * (showtitlebar), when fullscreen, when the client draws its own
+ * decorations, or when it is tiled in a stacked/tabbed container, whose
+ * title strip shows it instead. */
 static int
 titlehfor(Client *c, int floating)
 {
-	if (c->isfullscreen || c->notitle || (!floating && c->intab))
+	if (!showtitlebar || c->isfullscreen || c->notitle || (!floating && c->intab))
 		return 0;
 	return titleheight;
 }
@@ -1134,7 +1135,8 @@ clientmessage(XEvent *e)
 	if (cme->message_type == netatom[NetRequestFrameExtents]) {
 		/* asked before the window is mapped: the default frame */
 		if (!c)
-			setframeextents(cme->window, borderpx, titleheight, NULL);
+			setframeextents(cme->window, borderpx,
+				showtitlebar ? titleheight : 0, NULL);
 		return;
 	}
 	if (cme->message_type == netatom[NetCurrentDesktop]) {

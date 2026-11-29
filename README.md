@@ -10,7 +10,9 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   i3-style border and colors. Drag the title to move, Win+Space toggles
   floating, Button3 resizes (on borders). Windows with client-side
   decorations (`_MOTIF_WM_HINTS`) get no title bar; ARGB windows get a 32-bit
-  frame, so transparency survives.
+  frame, so transparency survives. `showtitlebar = 0` in `config.h` hides
+  the title bar of every window (move with `Mod`+drag; the title strips of
+  stacked/tabbed containers stay).
 - **i3 container tree** - every workspace (task x tag) is an i3 tree of
   containers. A new window opens after the focused one, in its container;
   `Mod+h`/`Mod+v` (`split h`/`split v`) give the focused window a container
@@ -249,7 +251,8 @@ per-workspace layouts. `test/restart.sh` checks that a restart (key and SIGHUP)
 keeps the state and that SIGTERM hands the windows back; `test/tasks.sh` covers tasks (bar prompt, switching, per-task tags and
 layouts, moving windows, EWMH desktops, restart, removal and
 `~/.dwm/tasks` at login); `test/taskcolor.sh` covers the per-task border
-colour (picker, IPC, file, restart); `test/minimize.sh` covers minimizing from the
+colour (picker, IPC, file, restart); `test/titlebar.sh` builds with
+`showtitlebar = 0` and checks that no window gets a title bar; `test/minimize.sh` covers minimizing from the
 taskbar (tiled, floating and tabbed windows, client and pager requests,
 restart); `test/ewmh.sh`
 covers the EWMH/Motif support, ARGB frames, drag-to-swap,

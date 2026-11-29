@@ -80,7 +80,7 @@ jobs:
       fail-fast: false
       matrix:
         test: [focus, ewmh, fixed, icons, minimize, modes, restart, session,
-               taglayouts, tasks, taskcolor, tree, ipc, vsync]
+               taglayouts, tasks, taskcolor, titlebar, tree, ipc, vsync]
         include:
           # fixed.sh also covers the isfixed/hints path, without a rule
           - test: fixed-hints
