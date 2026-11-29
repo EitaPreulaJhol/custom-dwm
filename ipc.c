@@ -3,7 +3,8 @@
  * IPC: a Unix socket where each line is a command (or several separated by
  * ';') and each reply is one line of JSON. "subscribe <events>" turns the
  * connection into an event stream, one JSON object per line. The socket is
- * $XDG_RUNTIME_DIR/dwm-<display>.sock (else /tmp/dwm-<uid>-<display>.sock),
+ * $XDG_RUNTIME_DIR/dwm-<display>.sock, or a private
+ * /tmp/dwm-<uid>/dwm-<display>.sock when the runtime dir is not usable,
  * published on the root window as _DWM_IPC_SOCKET and in $DWM_SOCKET for
  * the programs dwm starts. dwm-msg(1) is a client; socat/nc work too.
  *
@@ -745,24 +746,61 @@ ipchandle(fd_set *fds)
 	}
 }
 
+/* A real directory owned by us with no group or other access. */
+static int
+ipcdir(const char *dir)
+{
+	struct stat st;
+
+	return dir && dir[0] == '/' && lstat(dir, &st) == 0 && S_ISDIR(st.st_mode)
+		&& st.st_uid == getuid() && (st.st_mode & 077) == 0;
+}
+
+/* Do not leave a socket path from a failed setup or a previous dwm. */
+static void
+ipcdisable(void)
+{
+	unsetenv("DWM_SOCKET");
+	XDeleteProperty(dpy, root, XInternAtom(dpy, "_DWM_IPC_SOCKET", False));
+}
+
 static void
 ipcsetup(void)
 {
 	struct sockaddr_un sa;
 	const char *rt = getenv("XDG_RUNTIME_DIR"), *disp = DisplayString(dpy), *d;
-	char name[64];
+	char name[64], dir[64];
 	mode_t mask;
 	size_t k = 0;
+	int n;
+
+	ipcdisable();
 
 	/* "host:1.0" -> "host_1.0" */
 	for (d = disp; d && *d && k + 1 < sizeof name; d++)
 		if (*d != ':' || d != disp)
 			name[k++] = (*d == '/' || *d == ':') ? '_' : *d;
 	name[k] = '\0';
-	if (rt && *rt)
-		snprintf(ipcpath, sizeof ipcpath, "%s/dwm-%s.sock", rt, name);
-	else
-		snprintf(ipcpath, sizeof ipcpath, "/tmp/dwm-%ld-%s.sock", (long)getuid(), name);
+	if (rt && *rt && ipcdir(rt)) {
+		n = snprintf(ipcpath, sizeof ipcpath, "%s/dwm-%s.sock", rt, name);
+	} else {
+		if (rt && *rt)
+			fprintf(stderr, "dwm: ipc: ignoring unsafe XDG_RUNTIME_DIR\n");
+		snprintf(dir, sizeof dir, "/tmp/dwm-%ld", (long)getuid());
+		if (mkdir(dir, 0700) < 0 && errno != EEXIST) {
+			fprintf(stderr, "dwm: ipc %s: %s\n", dir, strerror(errno));
+			return;
+		}
+		if (!ipcdir(dir)) {
+			fprintf(stderr, "dwm: ipc %s: not a private directory\n", dir);
+			return;
+		}
+		n = snprintf(ipcpath, sizeof ipcpath, "%s/dwm-%s.sock", dir, name);
+	}
+	if (n < 0 || n >= (int)sizeof ipcpath) {
+		fprintf(stderr, "dwm: ipc: path too long\n");
+		return;
+	}
 	if ((ipcfd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) {
 		fprintf(stderr, "dwm: ipc socket: %s\n", strerror(errno));
 		return;
@@ -773,7 +811,7 @@ ipcsetup(void)
 	sa.sun_family = AF_UNIX;
 	snprintf(sa.sun_path, sizeof sa.sun_path, "%s", ipcpath);
 	unlink(ipcpath); /* left by a crashed dwm, or the one before a restart */
-	/* the socket must be private from the moment it exists, even in /tmp */
+	/* the socket must be private from the moment it exists */
 	mask = umask(077);
 	if (bind(ipcfd, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(ipcfd, 16) < 0) {
 		umask(mask);
@@ -800,4 +838,5 @@ ipccleanup(void)
 		unlink(ipcpath);
 		ipcfd = -1;
 	}
+	ipcdisable();
 }

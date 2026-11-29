@@ -206,28 +206,48 @@ sleep 0.4
 check "click goes to task 2 tag 10" 19 "$(curdesk)"
 check "click closed it" IsUnMapped "$(shown "$OV")"
 
-# 9. without XDG_RUNTIME_DIR the socket falls back to /tmp, still private
+# 9. without XDG_RUNTIME_DIR the socket falls back to a private /tmp dir
 kill -TERM "$DWM_PID"
 wait "$DWM_PID" 2>/dev/null
 unset XDG_RUNTIME_DIR
+rm -rf "/tmp/dwm-$(id -u)"
 ./dwm >/tmp/dwm-tmp.log 2>&1 &
 DWM_PID=$!
 sleep 0.6
 SOCK=$(rootprop _DWM_IPC_SOCKET | tr -d '"')
-check "fallback socket path" "/tmp/dwm-$(id -u)-99.sock" "$SOCK"
+check "fallback socket path" "/tmp/dwm-$(id -u)/dwm-99.sock" "$SOCK"
+check "fallback directory mode" 700 "$(stat -c %a "/tmp/dwm-$(id -u)")"
 check "fallback socket mode" "srw-------" "$(ls -l "$SOCK" | cut -c1-10)"
 has "fallback socket works" '"num":1' "$(msg get_tasks)"
 
-# the peer check rejects another uid even when the file mode is opened
+# the peer check rejects another uid even when the directory and socket
+# modes are deliberately opened for it
 if command -v su >/dev/null 2>&1 && id nobody >/dev/null 2>&1; then
+	chmod 701 "/tmp/dwm-$(id -u)"
 	chmod 666 "$SOCK"
 	OTHER=$(su -s /bin/sh nobody -c "/src/dwm-msg -s '$SOCK' get_tasks" 2>&1)
 	chmod 600 "$SOCK"
+	chmod 700 "/tmp/dwm-$(id -u)"
 	check "other uid cannot use the socket" no "$(case "$OTHER" in *'"num":'*) echo yes ;; *) echo no ;; esac)"
 	check "dwm alive after a rejected peer" yes "$(alive "$DWM_PID" && echo yes || echo no)"
 else
 	echo "SKIP other uid: su/nobody not available" >>"$OUT"
 fi
+
+# 10. an insecure /tmp/dwm-<uid> (not 0700) disables the socket and is not
+# used; the WM still runs
+kill -TERM "$DWM_PID"
+wait "$DWM_PID" 2>/dev/null
+rm -rf "/tmp/dwm-$(id -u)"
+mkdir "/tmp/dwm-$(id -u)"
+chmod 0755 "/tmp/dwm-$(id -u)"
+./dwm >/tmp/dwm-dir.log 2>&1 &
+DWM_PID=$!
+sleep 0.6
+check "insecure fallback dir: no socket" "" "$(rootprop _DWM_IPC_SOCKET)"
+check "insecure fallback dir: dwm alive" yes "$(alive "$DWM_PID" && echo yes || echo no)"
+cat /tmp/dwm-dir.log >>"$OUT" 2>/dev/null || true
+rm -rf "/tmp/dwm-$(id -u)"
 
 echo "failures: $FAILS" >>"$OUT"
 cat /tmp/dwm.log >>"$OUT"

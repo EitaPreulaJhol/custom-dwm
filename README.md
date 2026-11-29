@@ -50,9 +50,10 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   framed, urgent cells marked). The arrows (or `j k l ;`) move, `Return` or a
   click goes there, `1..0` go to that tag of the selected task, `Escape` or
   `Mod+o` closes it.
-- **IPC** - a Unix socket (`$XDG_RUNTIME_DIR/dwm-<display>.sock`, also in
-  `$DWM_SOCKET` and the root property `_DWM_IPC_SOCKET`) takes one command
-  per line and answers with one line of JSON: queries (`get_tree`,
+- **IPC** - a Unix socket (`$XDG_RUNTIME_DIR/dwm-<display>.sock`, or a
+  private `/tmp/dwm-<uid>/dwm-<display>.sock` when that is not usable; also
+  in `$DWM_SOCKET` and the root property `_DWM_IPC_SOCKET`) takes one
+  command per line and answers with one line of JSON: queries (`get_tree`,
   `get_tasks`, `get_tags`, `get_windows`, `get_focused`), commands
   (`focus left`, `move up`, `split v`, `layout tabbed`, `view 3`,
   `task work`, `newtask name`, `exec cmd` (set `ipcexec = 0` in

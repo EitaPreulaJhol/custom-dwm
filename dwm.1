@@ -334,8 +334,8 @@ through
 .SH IPC
 dwm listens on a Unix socket,
 .BR $XDG_RUNTIME_DIR/dwm\-<display>.sock
-(or
-.BR /tmp/dwm\-<uid>\-<display>.sock ),
+(or a private
+.BR /tmp/dwm\-<uid>/dwm\-<display>.sock ),
 whose path is also in the root window property
 .B _DWM_IPC_SOCKET
 and in
