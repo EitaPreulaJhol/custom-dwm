@@ -44,7 +44,8 @@ windows as in
 .TP
 .B get_tasks
 the tasks:
-.BR num ", " name ", " focused ", " urgent ", " windows .
+.BR num ", " name ", " focused ", " urgent ", " windows ", " color
+(#rrggbb, or null for the default).
 .TP
 .B get_tags
 the tags of the focused monitor in the active task:
@@ -107,6 +108,12 @@ rename the active task.
 .TP
 .B deltask
 remove the active task; its windows go to the neighbouring one.
+.TP
+.BI "taskcolor " "colour " "\fR[\fPtask\fR]\fP"
+set the border colour of a task's windows (default: the active task):
+.I #rrggbb
+or
+.BR default .
 .TP
 .BR "resize grow" | shrink " width" | height
 as one step of resize mode.

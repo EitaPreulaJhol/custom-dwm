@@ -79,7 +79,7 @@ check "socket path published" "$XDG_RUNTIME_DIR/dwm-99.sock" "$SOCK"
 check "socket mode" "srw-------" "$(ls -l "$SOCK" | cut -c1-10)"
 
 # 2. queries
-has "get_tasks" '[{"num":1,"name":"main","focused":true,"urgent":false,"windows":0}]' "$(msg get_tasks)"
+has "get_tasks" '[{"num":1,"name":"main","focused":true,"urgent":false,"windows":0,"color":null}]' "$(msg get_tasks)"
 has "get_tags: tag 1 focused" '{"num":1,"name":"1","focused":true' "$(msg get_tags)"
 A=$(open aaa)
 has "get_focused" "\"id\":$A,\"title\":\"aaa\"" "$(msg get_focused)"

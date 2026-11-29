@@ -42,7 +42,13 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   `Mod+Shift+n` (or `Button3` on the task) renames, `Mod+Shift+Delete`
   removes the active one and hands its windows to the neighbour. The labels
   are kept in `~/.dwm/tasks` (one per line); `deftasks` in `config.h` is only
-  the initial list. A task with an urgent window has its label marked;
+  the initial list. `Shift+Button3` on a task opens a colour picker for the
+  border of that task's windows (the focus outline, and the focused border
+  when `borderpx` > 0) on all of its tags: a swatch of `taskpalette` in
+  `config.h`, any `#rrggbb` typed in it (`Return` applies, `Delete` goes back
+  to the default orange, `Escape` or a click elsewhere closes it), or
+  `dwm-msg taskcolor '#rrggbb' [task]`. The colour is kept next to the label
+  in `~/.dwm/tasks` (`label<TAB>#rrggbb`). A task with an urgent window has its label marked;
   `Mod+u` goes to the urgent window, whatever its task and tag (i3's
   `[urgent=latest] focus`).
 - **Overview** - `Mod+o` shows every task in a panel, one row per task and
@@ -210,8 +216,8 @@ nearest container split that way); in move mode use the arrows (tiled
 windows move through the tree; Shift = 50px for floating). `Return`, `Escape`, `Mod+r` or `Mod+m` leaves.
 The mode keys are grabbed, so the focused client does not swallow them.
 
-Bar clicks: tasks switch (`Button3` renames, `Mod`+click moves the window
-there), tags switch, taskbar entries focus the window (the focused one is
+Bar clicks: tasks switch (`Button3` renames, `Shift+Button3` picks the
+border colour of its windows, `Mod`+click moves the window there), tags switch, taskbar entries focus the window (the focused one is
 minimized, a minimized one restored), the clock area opens the polybar calendar popup.
 
 ## Tests
@@ -241,7 +247,8 @@ fullscreen-at-map, `_NET_ACTIVE_WINDOW`) and exits non-zero on failure;
 per-workspace layouts. `test/restart.sh` checks that a restart (key and SIGHUP)
 keeps the state and that SIGTERM hands the windows back; `test/tasks.sh` covers tasks (bar prompt, switching, per-task tags and
 layouts, moving windows, EWMH desktops, restart, removal and
-`~/.dwm/tasks` at login); `test/minimize.sh` covers minimizing from the
+`~/.dwm/tasks` at login); `test/taskcolor.sh` covers the per-task border
+colour (picker, IPC, file, restart); `test/minimize.sh` covers minimizing from the
 taskbar (tiled, floating and tabbed windows, client and pager requests,
 restart); `test/ewmh.sh`
 covers the EWMH/Motif support, ARGB frames, drag-to-swap,

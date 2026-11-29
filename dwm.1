@@ -115,6 +115,17 @@ on a task label switches to that task.
 .B Button3
 on a task label renames that task.
 .TP
+.B Shift\-Button3
+on a task label opens a colour picker for the border of that task's windows
+(the focus outline, and the focused border when
+.B borderpx
+is set), on all of its tags: click a swatch of
+.B taskpalette
+(config.h), or type
+.I rrggbb
+and press Return; Delete restores the default colour, Escape or a click
+elsewhere closes it.
+.TP
 .B Mod\-Button1
 on a task label moves the focused window to that task.
 .TP
@@ -373,6 +384,8 @@ by
 .TP
 .B ~/.dwm/tasks
 the task labels, one per line, rewritten on every change and read at start.
+A label may be followed by a tab and the task's border colour
+.RI ( #rrggbb ).
 Without it the
 .B deftasks
 list of config.h is used.

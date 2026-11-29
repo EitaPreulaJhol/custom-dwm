@@ -59,6 +59,15 @@ static const char *tags[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" 
  * that file does not exist yet. */
 static const char *deftasks[] = { "main" };
 
+/* Shift+Button3 on a task opens a colour picker for the border of that
+ * task's windows (focus outline and focused border): these swatches, or any
+ * #rrggbb typed in it; "default" goes back to col_accent. Kept in
+ * ~/.dwm/tasks. */
+static const char *taskpalette[] = {
+	"#ff8c00", "#e53935", "#d81b60", "#8e24aa", "#5e35b1", "#3949ab", "#1e88e5", "#039be5",
+	"#00acc1", "#00897b", "#43a047", "#7cb342", "#c0ca33", "#fdd835", "#6d4c41", "#546e7a",
+};
+
 static const Rule rules[] = {
 	/* xprop(1):
 	 *	WM_CLASS(STRING) = instance, class
@@ -213,6 +222,7 @@ static const Button buttons[] = {
 	{ ClkTaskCell,          0,              Button1,        viewtask,       {0} },
 	{ ClkTaskCell,          MODKEY,         Button1,        movetotask,     {0} },
 	{ ClkTaskCell,          0,              Button3,        renametask,     {0} },
+	{ ClkTaskCell,          ShiftMask,      Button3,        taskcolorpick,  {0} },
 	{ ClkTagBar,            0,              Button1,        view,           {0} },
 	{ ClkTaskBar,           0,              Button1,        focustask,      {0} },
 	{ ClkStatusText,        0,              Button1,        spawn,          {.v = calendarcmd } },

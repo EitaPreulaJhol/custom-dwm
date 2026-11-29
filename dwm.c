@@ -20,6 +20,7 @@
  *
  * To understand everything else, start reading main().
  */
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -456,6 +457,11 @@ static void newtask(const Arg *arg);
 static void promptend(int commit);
 static void promptkey(XEvent *e);
 static void renametask(const Arg *arg);
+static void taskcolorpick(const Arg *arg);
+static void cpclick(XButtonPressedEvent *ev);
+static void cpclose(void);
+static void cpdraw(void);
+static void cpkey(XEvent *e);
 static void savetasks(void);
 static void switchtask(int t);
 static void taskinsert(int pos);
@@ -497,6 +503,14 @@ static int stateready;     /* scan() finished: state may be saved */
 static char (*tasknames)[TASKNAMELEN];
 static int ntasks = 0, seltask = 0, prevtask = 0;
 static int renaming = -1;  /* task whose label is being edited in the bar */
+/* per-task window border colour: the focus outline and the focused frame's
+ * border of that task's windows; hex "" = the default (SchemeAccent) */
+typedef struct {
+	char hex[8];   /* "#rrggbb" or "" */
+	Clr clr;
+	int alloc;     /* clr allocated from hex */
+} TaskColor;
+static TaskColor taskcolors[MAXTASKS];
 static char promptbuf[TASKNAMELEN];
 static XIM xim;
 static XIC xic;
@@ -530,6 +544,12 @@ static int vsyncarmed;
 static Time vsynclast;
 static int ovactive, ovtask, ovtag, ovx, ovy, ovw, ovh;
 static int ovlw, ovcw, ovicons; /* label column, cell width, icons per cell */
+/* task colour picker (taskcolorpick()) */
+static Window cpwin;
+static int cpactive, cptask, cpsel, cpx, cpy, cpw, cph;
+static char cpbuf[7];  /* hex digits typed */
+static Clr *cppal;     /* taskpalette[], allocated on first use */
+static unsigned long outlinepixel; /* current background of outlinewin */
 
 /* configuration, allows nested code to access above variables */
 #include "config.h"
@@ -582,10 +602,61 @@ framepixel(Client *c, unsigned long pixel)
 	return c->argb ? pixel | 0xff000000UL : pixel;
 }
 
+/* "#rrggbb" (the '#' optional) into out as "#rrggbb" in lower case. */
+static int
+parsecolor(const char *s, char out[8])
+{
+	int i;
+
+	if (*s == '#')
+		s++;
+	for (i = 0; i < 6; i++)
+		if (!isxdigit((unsigned char)s[i]))
+			return 0;
+	if (s[6])
+		return 0;
+	out[0] = '#';
+	for (i = 0; i < 6; i++)
+		out[i + 1] = (char)tolower((unsigned char)s[i]);
+	out[7] = '\0';
+	return 1;
+}
+
+/* Pixel of task t's border colour, or def when it has none. */
+static unsigned long
+taskpixel(int t, unsigned long def)
+{
+	TaskColor *tc;
+
+	if (t < 0 || t >= ntasks || !taskcolors[t].hex[0])
+		return def;
+	tc = &taskcolors[t];
+	if (!tc->alloc) {
+		if (!XftColorAllocName(dpy, DefaultVisual(dpy, screen),
+			DefaultColormap(dpy, screen), tc->hex, &tc->clr))
+			return def;
+		tc->alloc = 1;
+	}
+	return tc->clr.pixel;
+}
+
+static void
+taskcolorfree(int t)
+{
+	if (taskcolors[t].alloc)
+		drw_clr_free(drw, &taskcolors[t].clr);
+	memset(&taskcolors[t], 0, sizeof taskcolors[t]);
+}
+
+/* The focused border (SchemeSel) takes the colour of the client's task. */
 static void
 setframeborder(Client *c, int schemeidx)
 {
-	XSetWindowBorder(dpy, c->frame, framepixel(c, scheme[schemeidx][ColBorder].pixel));
+	unsigned long px = scheme[schemeidx][ColBorder].pixel;
+
+	if (schemeidx == SchemeSel)
+		px = taskpixel(c->task, px);
+	XSetWindowBorder(dpy, c->frame, framepixel(c, px));
 }
 
 static void
@@ -829,6 +900,13 @@ buttonpress(XEvent *e)
 	Node *n, *l;
 
 	click = ClkRootWin;
+	if (cpactive) {
+		if (ev->window == cpwin) {
+			cpclick(ev);
+			return;
+		}
+		cpclose();
+	}
 	if (ovactive) {
 		if (ev->window == ovwin) {
 			ovclick(ev);
@@ -931,6 +1009,13 @@ cleanup(void)
 	ovclose();
 	if (ovwin)
 		XDestroyWindow(dpy, ovwin);
+	cpclose();
+	if (cpwin)
+		XDestroyWindow(dpy, cpwin);
+	if (cppal)
+		drw_scm_free(drw, cppal, LENGTH(taskpalette));
+	for (i = 0; i < MAXTASKS; i++)
+		taskcolorfree((int)i);
 	if (outlinewin) {
 		XDestroyWindow(dpy, outlinewin);
 		outlinewin = None;
@@ -2022,6 +2107,8 @@ expose(XEvent *e)
 		return;
 	if (ovactive && ev->window == ovwin)
 		ovdraw();
+	else if (cpactive && ev->window == cpwin)
+		cpdraw();
 	else if ((c = wintoclient(ev->window)) && ev->window == c->title)
 		drawtitle(c, c == selmon->sel);
 	else if ((n = wintodeco(ev->window, NULL)))
@@ -2466,6 +2553,10 @@ keypress(XEvent *e)
 	KeySym keysym;
 	XKeyEvent *ev;
 
+	if (cpactive) {
+		cpkey(e);
+		return;
+	}
 	if (ovactive) {
 		ovkey(e);
 		return;
@@ -3050,7 +3141,7 @@ outlinecreate(void)
 	}
 
 	swa.override_redirect = True;
-	swa.background_pixel = scheme[SchemeAccent][ColFg].pixel;
+	swa.background_pixel = outlinepixel = scheme[SchemeAccent][ColFg].pixel;
 	swa.border_pixel = 0;
 	swa.event_mask = NoEventMask;
 	outlinewin = XCreateWindow(dpy, root, 0, 0, 1, 1, 0, CopyFromParent,
@@ -3087,6 +3178,7 @@ outlineupdate(void)
 	Client *c;
 	int hastab, t = (int)outlinepx;
 	int x, y, w, h, bx, by, bw, bht;
+	unsigned long px;
 
 	if (!outlinewin)
 		return;
@@ -3094,6 +3186,13 @@ outlineupdate(void)
 	if (!c || !c->mapped || !ISVISIBLE(c) || c->isfullscreen) {
 		outlinehide();
 		return;
+	}
+	/* the colour of the focused window's task */
+	px = taskpixel(c->task, scheme[SchemeAccent][ColFg].pixel);
+	if (px != outlinepixel) {
+		XSetWindowBackground(dpy, outlinewin, px);
+		XClearWindow(dpy, outlinewin);
+		outlinepixel = px;
 	}
 	hastab = outlinebox(c, &bx, &by, &bw, &bht, &tab);
 	if (bw < 1 || bht < 1 || bw + 2 * t > SHRT_MAX || bht + 2 * t > SHRT_MAX) {
@@ -5965,19 +6064,28 @@ copytaskname(char *dst, const char *src)
 void
 loadtasks(void)
 {
-	char path[PATH_MAX], line[256];
+	char path[PATH_MAX], line[256], hex[8], *tab;
 	FILE *f;
 	size_t l;
 	unsigned int i;
 
 	tasknames = ecalloc(MAXTASKS, sizeof *tasknames);
+	memset(taskcolors, 0, sizeof taskcolors);
 	ntasks = 0;
 	if (taskspath(path, sizeof path, "") && (f = fopen(path, "r"))) {
 		while (ntasks < MAXTASKS && fgets(line, sizeof line, f)) {
 			l = strcspn(line, "\r\n");
 			line[l] = '\0';
-			if (*line)
+			/* "label<TAB>#rrggbb": the task's border colour */
+			hex[0] = '\0';
+			if ((tab = strrchr(line, '\t')) && parsecolor(tab + 1, hex))
+				*tab = '\0';
+			else
+				hex[0] = '\0';
+			if (*line) {
+				memcpy(taskcolors[ntasks].hex, hex, sizeof hex);
 				copytaskname(tasknames[ntasks++], line);
+			}
 		}
 		fclose(f);
 	}
@@ -6011,7 +6119,8 @@ savetasks(void)
 		return;
 	}
 	for (i = 0; i < ntasks; i++)
-		fprintf(f, "%s\n", tasknames[i]);
+		fprintf(f, "%s%s%s\n", tasknames[i], taskcolors[i].hex[0] ? "\t" : "",
+			taskcolors[i].hex);
 	ok = !ferror(f);
 	if (fclose(f) || !ok || rename(tmp, path) == -1) {
 		fprintf(stderr, "dwm: cannot write %s: %s\n", path, strerror(errno));
@@ -6128,7 +6237,10 @@ taskinsert(int pos)
 	Client *c;
 	unsigned int from = pos * NTAGS, cnt = (ntasks - pos) * NTAGS, i;
 
+	cpclose();
 	memmove(tasknames + pos + 1, tasknames + pos, (ntasks - pos) * sizeof *tasknames);
+	memmove(taskcolors + pos + 1, taskcolors + pos, (ntasks - pos) * sizeof *taskcolors);
+	memset(&taskcolors[pos], 0, sizeof taskcolors[pos]);
 	for (m = mons; m; m = m->next) {
 		memmove(m->taskview + pos + 1, m->taskview + pos,
 			(ntasks - pos) * sizeof *m->taskview);
@@ -6160,7 +6272,11 @@ taskremove(int pos)
 	Client *c;
 	unsigned int from = pos * NTAGS, cnt = (ntasks - pos - 1) * NTAGS, i;
 
+	cpclose();
 	memmove(tasknames + pos, tasknames + pos + 1, (ntasks - pos - 1) * sizeof *tasknames);
+	taskcolorfree(pos);
+	memmove(taskcolors + pos, taskcolors + pos + 1, (ntasks - pos - 1) * sizeof *taskcolors);
+	memset(&taskcolors[ntasks - 1], 0, sizeof taskcolors[ntasks - 1]);
 	for (m = mons; m; m = m->next) {
 		memmove(m->taskview + pos, m->taskview + pos + 1,
 			(ntasks - pos - 1) * sizeof *m->taskview);
@@ -6243,6 +6359,7 @@ renametask(const Arg *arg)
 
 	if (t >= ntasks)
 		return;
+	cpclose();
 	if (renaming >= 0)
 		promptend(0);
 	if (wmmode != ModeNormal)
@@ -6731,6 +6848,7 @@ overview(const Arg *arg)
 		ovclose();
 		return;
 	}
+	cpclose();
 	if (renaming >= 0)
 		promptend(0);
 	if (wmmode != ModeNormal)
@@ -6818,6 +6936,348 @@ ovclick(XButtonPressedEvent *ev)
 	|| i < 0 || i >= (int)NTAGS || (ev->y - ovpad) % (rh + ovgap) >= rh)
 		return;
 	ovgo(t, i);
+}
+
+/* ---- task colour picker -------------------------------------------------
+ * Shift+Button3 on a task cell: a panel under it with the task's label and
+ * colour, the swatches of taskpalette[] and a "default" button. A click on a
+ * swatch (or the arrows plus Return) sets the border colour of the task's
+ * windows; typing 6 hex digits sets any colour, Delete restores the default,
+ * Escape or a click elsewhere closes it. */
+
+static const int cppad = 6, cpgap = 4, cpcols = 8;
+
+/* Set task t's border colour ("" = default), keep it in ~/.dwm/tasks and
+ * repaint the focused border. */
+static void
+settaskcolor(int t, const char *hex)
+{
+	Client *c = selmon->sel;
+
+	if (t < 0 || t >= ntasks || !strcmp(taskcolors[t].hex, hex))
+		return;
+	taskcolorfree(t);
+	snprintf(taskcolors[t].hex, sizeof taskcolors[t].hex, "%s", hex);
+	savetasks();
+	if (c && c->task == t)
+		setframeborder(c, c->isurgent ? SchemeUrg : SchemeSel);
+	outlineupdate();
+	XSync(dpy, False);
+}
+
+static int
+cpnpal(void)
+{
+	return (int)LENGTH(taskpalette);
+}
+
+static int
+cprows(void)
+{
+	return (cpnpal() + cpcols - 1) / cpcols;
+}
+
+static int
+cpcellw(void)
+{
+	return bh + 6;
+}
+
+/* y of row r (0: label, 1..cprows(): swatches, cprows() + 1: buttons) */
+static int
+cprowy(int r)
+{
+	return cppad + r * (bh + cpgap);
+}
+
+/* The colour Return would apply into out ("" = default); 0 while the typed
+ * hex is incomplete. */
+static int
+cpchoice(char out[8])
+{
+	if (*cpbuf)
+		return parsecolor(cpbuf, out);
+	if (cpsel >= cpnpal()) {
+		out[0] = '\0';
+		return 1;
+	}
+	return parsecolor(taskpalette[cpsel], out);
+}
+
+static void
+cpgeometry(void)
+{
+	Monitor *m = selmon;
+	int x;
+
+	cpw = 2 * cppad + cpcols * cpcellw() - (cpcellw() - bh - 2);
+	cpw = MAX(cpw, 2 * cppad + textwidth(" default ") + 8 + textwidth("Return / Esc "));
+	cph = cprowy(cprows() + 2) - cpgap + cppad;
+	if (m->showbar && cptask < ntasks) {
+		x = m->barwx + m->taskcellx[cptask];
+		cpy = m->topbar ? m->barwy + bh : m->barwy - cph - 2;
+	} else {
+		x = m->wx + (m->ww - cpw) / 2;
+		cpy = m->wy + (m->wh - cph) / 2;
+	}
+	cpx = MAX(m->mx, MIN(x, m->mx + m->mw - cpw - 2));
+}
+
+/* Pixel of "#rrggbb" ("" = the default accent) for the preview swatch. */
+static unsigned long
+cppixel(const char *hex)
+{
+	static Clr clr;
+	static char last[8];
+	static int alloc;
+
+	if (!*hex)
+		return scheme[SchemeAccent][ColFg].pixel;
+	if (alloc && !strcmp(last, hex))
+		return clr.pixel;
+	if (alloc)
+		drw_clr_free(drw, &clr);
+	alloc = XftColorAllocName(dpy, DefaultVisual(dpy, screen),
+		DefaultColormap(dpy, screen), hex, &clr);
+	snprintf(last, sizeof last, "%s", hex);
+	return alloc ? clr.pixel : scheme[SchemeAccent][ColFg].pixel;
+}
+
+static void
+cpswatch(int x, int w, unsigned long pixel)
+{
+	XSetForeground(dpy, drw->gc, pixel);
+	XFillRectangle(dpy, drw->drawable, drw->gc, x, 2, w, bh - 4);
+}
+
+static void
+cpframe(int x, int w)
+{
+	drw_setscheme(drw, scheme[SchemeAccent]);
+	drw_rect(drw, x, 0, w, bh, 0, 0);
+}
+
+static void
+cpdraw(void)
+{
+	char label[TASKNAMELEN], text[TASKNAMELEN + 8], hex[8];
+	int r, i, x, cw = cpcellw(), npal = cpnpal(), ok, lw, bw;
+
+	if (!cpactive)
+		return;
+	if (!cppal) {
+		cppal = ecalloc(npal, sizeof *cppal);
+		for (i = 0; i < npal; i++)
+			drw_clr_create(drw, &cppal[i], taskpalette[i]);
+	}
+	XClearWindow(dpy, cpwin);
+	/* label: the task and the colour that Return applies */
+	drw_setscheme(drw, scheme[SchemeNorm]);
+	drw_rect(drw, 0, 0, cpw, bh, 1, 1);
+	truncatechars(tasknames[cptask], label, sizeof label, 16);
+	snprintf(text, sizeof text, " %s ", label);
+	lw = MAX(0, MIN(textwidth(text), cpw - 2 * cppad - 2 * bh - textwidth("#000000_")));
+	drw_setscheme(drw, scheme[SchemeTaskSel]);
+	drw_text(drw, cppad, 0, lw, bh, 0, text, 0);
+	ok = cpchoice(hex);
+	if (*cpbuf)
+		snprintf(text, sizeof text, "#%s_", cpbuf);
+	else
+		snprintf(text, sizeof text, "%s", hex[0] ? hex : "default");
+	x = cpw - cppad - textwidth(text);
+	drw_setscheme(drw, scheme[SchemeNorm]);
+	drw_text(drw, x, 0, textwidth(text), bh, 0, text, 0);
+	if (ok)
+		cpswatch(x - bh - 4, bh, cppixel(hex));
+	XCopyArea(dpy, drw->drawable, cpwin, drw->gc, 0, 0, cpw, bh, 0, cprowy(0));
+	/* swatches */
+	for (r = 0; r < cprows(); r++) {
+		drw_setscheme(drw, scheme[SchemeNorm]);
+		drw_rect(drw, 0, 0, cpw, bh, 1, 1);
+		for (i = r * cpcols; i < npal && i < (r + 1) * cpcols; i++) {
+			x = cppad + (i % cpcols) * cw;
+			cpswatch(x + 2, bh - 2, cppal[i].pixel);
+			if (i == cpsel && !*cpbuf)
+				cpframe(x, bh + 2);
+			else if (parsecolor(taskpalette[i], hex)
+			&& !strcmp(hex, taskcolors[cptask].hex)) {
+				/* the current colour */
+				drw_setscheme(drw, scheme[SchemeSel]);
+				drw_rect(drw, x, 0, bh + 2, bh, 0, 0);
+			}
+		}
+		XCopyArea(dpy, drw->drawable, cpwin, drw->gc, 0, 0, cpw, bh, 0, cprowy(r + 1));
+	}
+	/* buttons: default, and the keys */
+	drw_setscheme(drw, scheme[SchemeNorm]);
+	drw_rect(drw, 0, 0, cpw, bh, 1, 1);
+	bw = textwidth(" default ") + 2;
+	drw_setscheme(drw, scheme[cpsel >= npal && !*cpbuf ? SchemeSel
+		: !taskcolors[cptask].hex[0] ? SchemeTaskSel : SchemeTask]);
+	drw_text(drw, cppad + 1, 1, bw - 2, bh - 2, 0, " default ", 0);
+	if (cpsel >= npal && !*cpbuf)
+		cpframe(cppad, bw);
+	drw_setscheme(drw, scheme[SchemeTagEmpty]);
+	drw_text(drw, cpw - cppad - textwidth("Return / Esc"), 0,
+		textwidth("Return / Esc"), bh, 0, "Return / Esc", 0);
+	XCopyArea(dpy, drw->drawable, cpwin, drw->gc, 0, 0, cpw, bh, 0, cprowy(cprows() + 1));
+	XSync(dpy, False);
+}
+
+static void
+cpclose(void)
+{
+	if (!cpactive)
+		return;
+	cpactive = 0;
+	XUnmapWindow(dpy, cpwin);
+	XUngrabPointer(dpy, CurrentTime);
+	XUngrabKeyboard(dpy, CurrentTime);
+	XSync(dpy, False);
+}
+
+static void
+cpapply(const char *hex)
+{
+	int t = cptask;
+
+	cpclose();
+	settaskcolor(t, hex);
+}
+
+/* Shift+Button3 on a task cell (arg->i), or the active task (arg->i < 0). */
+void
+taskcolorpick(const Arg *arg)
+{
+	XSetWindowAttributes wa;
+	char hex[8];
+	int i, t = arg->i < 0 ? seltask : arg->i;
+
+	if (t >= ntasks)
+		return;
+	if (cpactive) {
+		cpclose();
+		if (t == cptask)
+			return;
+	}
+	ovclose();
+	if (renaming >= 0)
+		promptend(0);
+	if (wmmode != ModeNormal)
+		setmode(&(Arg){ .i = wmmode });
+	cptask = t;
+	cpgeometry();
+	if (!cpwin) {
+		wa.override_redirect = True;
+		wa.background_pixel = scheme[SchemeNorm][ColBg].pixel;
+		wa.border_pixel = scheme[SchemeAccent][ColFg].pixel;
+		wa.event_mask = ButtonPressMask|ExposureMask;
+		cpwin = XCreateWindow(dpy, root, cpx, cpy, cpw, cph, 1,
+			DefaultDepth(dpy, screen), CopyFromParent, DefaultVisual(dpy, screen),
+			CWOverrideRedirect|CWBackPixel|CWBorderPixel|CWEventMask, &wa);
+		XDefineCursor(dpy, cpwin, cursor[CurNormal]->cursor);
+		XStoreName(dpy, cpwin, "dwm-colorpicker");
+	} else
+		XMoveResizeWindow(dpy, cpwin, cpx, cpy, cpw, cph);
+	for (i = 0; i < 200; i++) {
+		if (XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync,
+			CurrentTime) == GrabSuccess)
+			break;
+		usleep(1000);
+	}
+	if (i == 200)
+		return;
+	/* start on the current colour */
+	cpsel = cpnpal();
+	for (i = 0; taskcolors[t].hex[0] && i < cpnpal(); i++)
+		if (parsecolor(taskpalette[i], hex) && !strcmp(hex, taskcolors[t].hex)) {
+			cpsel = i;
+			break;
+		}
+	cpbuf[0] = '\0';
+	cpactive = 1;
+	XMapRaised(dpy, cpwin);
+	/* like a menu: a click on another client closes it (dwm's own windows,
+	 * the panel and the bars, still get theirs) */
+	XGrabPointer(dpy, root, True, ButtonPressMask, GrabModeAsync, GrabModeAsync,
+		None, cursor[CurNormal]->cursor, CurrentTime);
+	cpdraw();
+}
+
+static void
+cpkey(XEvent *e)
+{
+	char buf[8], hex[8];
+	KeySym ks = NoSymbol;
+	int n, npal = cpnpal(), lastrow = (npal - 1) / cpcols * cpcols;
+	size_t len = strlen(cpbuf);
+
+	n = XLookupString(&e->xkey, buf, sizeof buf - 1, &ks, NULL);
+	if (CLEANMASK(e->xkey.state) & ~ShiftMask)
+		return;
+	switch (ks) {
+	case XK_Escape:
+		cpclose();
+		return;
+	case XK_Return: case XK_KP_Enter: case XK_space:
+		if (cpchoice(hex))
+			cpapply(hex);
+		return;
+	case XK_Delete:
+		cpapply("");
+		return;
+	case XK_BackSpace:
+		if (len)
+			cpbuf[len - 1] = '\0';
+		break;
+	case XK_Left: case XK_j:
+		cpsel = (cpsel + npal) % (npal + 1);
+		cpbuf[0] = '\0';
+		break;
+	case XK_Right: case XK_semicolon:
+		cpsel = (cpsel + 1) % (npal + 1);
+		cpbuf[0] = '\0';
+		break;
+	case XK_Up: case XK_l:
+		cpsel = cpsel >= npal ? lastrow : cpsel >= cpcols ? cpsel - cpcols : npal;
+		cpbuf[0] = '\0';
+		break;
+	case XK_Down: case XK_k: case XK_Tab:
+		cpsel = cpsel >= npal ? 0 : cpsel + cpcols < npal ? cpsel + cpcols : npal;
+		cpbuf[0] = '\0';
+		break;
+	default:
+		if (n != 1 || !isxdigit((unsigned char)buf[0]) || len >= 6)
+			return;
+		cpbuf[len] = (char)tolower((unsigned char)buf[0]);
+		cpbuf[len + 1] = '\0';
+		break;
+	}
+	cpdraw();
+}
+
+/* A click in the panel: a swatch or the default button applies it. */
+static void
+cpclick(XButtonPressedEvent *ev)
+{
+	char hex[8];
+	int r, i, cw = cpcellw();
+
+	if (ev->button != Button1 && ev->button != Button3)
+		return;
+	if (ev->y < cppad || (ev->y - cppad) % (bh + cpgap) >= bh)
+		return;
+	r = (ev->y - cppad) / (bh + cpgap);
+	if (r >= 1 && r <= cprows()) {
+		if (ev->x < cppad || (ev->x - cppad) % cw >= bh + 2)
+			return;
+		i = (r - 1) * cpcols + (ev->x - cppad) / cw;
+		if ((ev->x - cppad) / cw < cpcols && i < cpnpal()
+		&& parsecolor(taskpalette[i], hex))
+			cpapply(hex);
+	} else if (r == cprows() + 1 && ev->x >= cppad
+	&& ev->x < cppad + textwidth(" default ") + 2)
+		cpapply("");
 }
 
 #include "ipc.c"

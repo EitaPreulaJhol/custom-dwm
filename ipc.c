@@ -170,8 +170,13 @@ ipcget(Str *b, const char *what)
 					}
 			sprintfs(b, "%s{\"num\":%d,\"name\":", t ? "," : "", t + 1);
 			sjson(b, tasknames[t]);
-			sprintfs(b, ",\"focused\":%s,\"urgent\":%s,\"windows\":%d}",
+			sprintfs(b, ",\"focused\":%s,\"urgent\":%s,\"windows\":%d,\"color\":",
 				t == seltask ? "true" : "false", urg ? "true" : "false", n);
+			if (taskcolors[t].hex[0])
+				sjson(b, taskcolors[t].hex);
+			else
+				sputs(b, "null");
+			sputs(b, "}");
 		}
 		sputs(b, "]");
 	} else if (!strcmp(what, "tags")) {
@@ -308,6 +313,12 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 			argv[v][-1] = ' ';
 		argc = 2;
 	}
+	/* taskcolor <colour> <task>: the task may have spaces too */
+	if (argc > 3 && !strcmp(argv[0], "taskcolor")) {
+		for (v = 3; v < argc; v++)
+			argv[v][-1] = ' ';
+		argc = 3;
+	}
 
 #define IS(S) (!strcmp(argv[0], (S)))
 #define NEED(N) do { if (argc < (N) + 1) return "missing argument"; } while (0)
@@ -367,6 +378,18 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 		savetasks();
 		updatedesktops();
 		drawbars();
+	} else if (IS("taskcolor")) {
+		char hex[8];
+
+		NEED(1);
+		v = argc > 2 ? taskarg(argv[2]) : seltask;
+		if (v < 0)
+			return "no such task";
+		if (!strcmp(argv[1], "default"))
+			hex[0] = '\0';
+		else if (!parsecolor(argv[1], hex))
+			return "colour must be #rrggbb or default";
+		settaskcolor(v, hex);
 	} else if (IS("deltask")) {
 		if (ntasks <= 1)
 			return "the last task stays";
