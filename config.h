@@ -89,8 +89,11 @@ static const Rule rules[] = {
 static const int defaultlayout = SplitH; /* i3 default_orientation horizontal: SplitH, SplitV, Stacked or Tabbed */
 static const int resizehints = 0;    /* 0 = exact tiling cells (consistent gaps) */
 static const int lockfullscreen = 1; /* 1 will force focus on the fullscreen window */
-static const int vsync = 1;          /* 1: move/resize by mouse follow the monitor's vblank (Present extension) */
+static const int vsync = 1;          /* 1: the compositor shows each frame at the vblank (no tearing) and move/resize by mouse follow it (Present extension) */
 static const int refreshrate = 120;  /* move/resize updates per second without vsync or Present */
+static const int compositor = 1;     /* 1: built-in compositor (needs COMPOSITOR in config.mk); 0 leaves it to picom & co. */
+static const double fadeduration = 0.25; /* seconds a window takes to fade in when it opens and out when it closes (0: no fade) */
+static const char compbg[] = "#888888"; /* composited desktop colour when no wallpaper sets _XROOTPMAP_ID */
 static const int autobackandforth = 0; /* 1: Mod+N on the current tag goes back (i3 workspace_auto_back_and_forth) */
 static const int taskbackandforth = 1; /* 1: Mod+Ctrl+N on the active task goes back to the previous task */
 static const int ipcexec = 1; /* 1: allow the IPC "exec" command (dwm-msg exec) */

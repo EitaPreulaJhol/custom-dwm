@@ -55,6 +55,9 @@ key() { xdotool key --clearmodifiers "$@"; sleep 0.3; }
 msg() { ./dwm-msg "$@"; }
 tasksfile() { tr '\n\t' ',=' <"$TASKS" 2>/dev/null; }
 pixel() { # x y -> #RRGGBB on screen
+	# dwm composites with vsync: a change reaches the screen at the next
+	# vblank or the one after, not when dwm-msg returns
+	sleep 0.05
 	import -window root -crop "1x1+$1+$2" -depth 8 txt:- 2>/dev/null \
 	| sed -n 's/.*\(#[0-9A-Fa-f]\{6\}\).*/\1/p' | head -1
 }

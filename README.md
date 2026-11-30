@@ -14,6 +14,17 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   the title bar of every window (move with `Mod`+drag); a stacked/tabbed
   container then shows its strip only while it holds the focused window, as
   one line with that window's icon and title.
+- **Built-in compositor and fades** - dwm composites the screen itself
+  (XComposite, XDamage, XRender; no picom needed): a window fades in when it
+  opens and out when it closes, in `fadeduration` seconds (0.25, `config.h`),
+  including when the application closes itself. ARGB windows are blended
+  over what is below them. `compositor = 0` in `config.h` (or commenting
+  `COMPOSITOR` in `config.mk`) leaves compositing to an external one; dwm
+  also steps aside when another compositor already owns `_NET_WM_CM_S0`.
+  The desktop colour is `compbg` unless a wallpaper sets `_XROOTPMAP_ID`.
+  With `vsync = 1` each frame goes out through the Present extension at the
+  next vblank, so nothing tears; on several monitors the server paces it
+  to one of them.
 - **i3 container tree** - every workspace (task x tag) is an i3 tree of
   containers. A new window opens after the focused one, in its container;
   `Mod+h`/`Mod+v` (`split h`/`split v`) give the focused window a container

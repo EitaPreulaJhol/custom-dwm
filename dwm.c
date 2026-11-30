@@ -412,6 +412,17 @@ static void ipcsetup(void);
 static void ipccleanup(void);
 static void ipcstatechanged(int treechanged);
 static void ipcwindowevent(Client *c, const char *change);
+static int compignore(XErrorEvent *ee);
+static void compinit(void);
+static void compcleanup(void);
+static int compwants(XEvent *ev);
+static int compdragevent(XEvent *ev, int keep);
+static int compevent(XEvent *ev);
+static void compfadein(Window w);
+static void compfadeout(Window w);
+static int comptimeout(void);
+static void comppaint(void);
+static void compifevent(XEvent *ev, Bool (*pred)(Display *, XEvent *, XPointer));
 static Node *decochild(Node *n, int x, int y);
 static void decoshow(Monitor *m, Node *n, int x, int y, int w, int h);
 static Node *nodefocusleaf(Node *n);
@@ -504,6 +515,7 @@ static Atom wmatom[WMLast], netatom[NetLast], xatom[XLast], dwmatom[DwmLast];
 static int running = 1;
 static int restartwm;      /* re-exec after cleanup() */
 static int cleaningup;     /* cleanup() runs: keep the saved state */
+static int compon;         /* the built-in compositor runs (comp.c) */
 static int stateready;     /* scan() finished: state may be saved */
 static char (*tasknames)[TASKNAMELEN];
 static int ntasks = 0, seltask = 0, prevtask = 0;
@@ -1056,6 +1068,7 @@ cleanup(void)
 	for (i = 0; i < LENGTH(colors); i++)
 		drw_scm_free(drw, scheme[i], 3);
 	free(scheme);
+	compcleanup();
 	XDestroyWindow(dpy, wmcheckwin);
 	if (vsyncwin)
 		XDestroyWindow(dpy, vsyncwin);
@@ -2367,7 +2380,8 @@ taskdragpred(Display *d, XEvent *ev, XPointer arg)
 	(void)arg;
 	return ev->type == ButtonPress || ev->type == ButtonRelease
 		|| ev->type == MotionNotify || ev->type == Expose
-		|| ev->type == ConfigureRequest || ev->type == MapRequest;
+		|| ev->type == ConfigureRequest || ev->type == MapRequest
+		|| compwants(ev);
 }
 
 /* The bar cell under the root position x,y: a task cell or a tag, with the
@@ -2425,7 +2439,9 @@ taskdrag(const Arg *arg)
 		return;
 	}
 	do {
-		XIfEvent(dpy, &ev, taskdragpred, NULL);
+		compifevent(&ev, taskdragpred);
+		if (compdragevent(&ev, 0))
+			continue;
 		switch (ev.type) {
 		case ConfigureRequest:
 		case Expose:
@@ -2970,6 +2986,8 @@ manage(Window w, XWindowAttributes *wa, int adopt)
 	}
 	setframeextents(c->win, c->bw, c->th, c->extents);
 	arrange(c->mon);
+	if (!adopt && c->mapped)
+		compfadein(c->frame);
 	drawtitle(c, c == selmon->sel);
 	focus(NULL);
 	ipcwindowevent(c, "new");
@@ -3132,9 +3150,10 @@ dragpred(Display *d, XEvent *ev, XPointer arg)
 	case MapRequest:
 		return True;
 	case GenericEvent:
-		return presentop >= 0 && ev->xcookie.extension == presentop;
+		return (presentop >= 0 && ev->xcookie.extension == presentop)
+			|| compwants(ev);
 	}
-	return False;
+	return compwants(ev);
 }
 
 void
@@ -3160,7 +3179,9 @@ dragmove(Client *c)
 	}
 	vsyncreset();
 	do {
-		XIfEvent(dpy, &ev, dragpred, NULL);
+		compifevent(&ev, dragpred);
+		if (compdragevent(&ev, 1))
+			continue;
 		switch(ev.type) {
 		case ConfigureRequest:
 		case Expose:
@@ -4033,7 +4054,9 @@ dragresize(Client *c, int anchor)
 	px = py = 0;
 	vsyncreset();
 	do {
-		XIfEvent(dpy, &ev, dragpred, NULL);
+		compifevent(&ev, dragpred);
+		if (compdragevent(&ev, 1))
+			continue;
 		switch(ev.type) {
 		case ConfigureRequest:
 		case Expose:
@@ -4193,7 +4216,8 @@ run(void)
 	XEvent ev;
 	fd_set fds;
 	char buf[64];
-	int xfd = ConnectionNumber(dpy), maxfd;
+	int xfd = ConnectionNumber(dpy), maxfd, ms;
+	struct timeval tv;
 
 	/* main event loop */
 	XSync(dpy, False);
@@ -4201,18 +4225,31 @@ run(void)
 	while (running) {
 		while (running && XPending(dpy)) {
 			XNextEvent(dpy, &ev);
-			if (handler[ev.type])
+			if (compevent(&ev))
+				continue;
+			if (ev.type < LASTEvent && handler[ev.type])
 				handler[ev.type](&ev); /* call handler */
+			/* a Present event the compositor read but did not take */
+			if (ev.type == GenericEvent && ev.xcookie.data)
+				XFreeEventData(dpy, &ev.xcookie);
 		}
 		if (pendingsig)
 			handlesignals();
 		if (!running)
 			break;
+		/* everything queued is handled: show it, then wait for more
+		 * (or the next frame of a fade) */
+		comppaint();
+		if (XPending(dpy))
+			continue;
+		ms = comptimeout();
+		tv.tv_sec = ms / 1000;
+		tv.tv_usec = (ms % 1000) * 1000;
 		FD_ZERO(&fds);
 		FD_SET(xfd, &fds);
 		if (sigpipe[0] != -1)
 			FD_SET(sigpipe[0], &fds);
-		if (select(ipcfds(&fds, maxfd) + 1, &fds, NULL, NULL, NULL) == -1) {
+		if (select(ipcfds(&fds, maxfd) + 1, &fds, NULL, NULL, ms >= 0 ? &tv : NULL) == -1) {
 			if (errno == EINTR)
 				continue;
 			die("dwm: select:");
@@ -4659,6 +4696,8 @@ setup(void)
 	}
 	XChangeProperty(dpy, root, netatom[NetWMCheck], XA_WINDOW, 32,
 		PropModeReplace, (unsigned char *) &wmcheckwin, 1);
+	/* the compositor owns _NET_WM_CM_Sn through wmcheckwin */
+	compinit();
 	/* EWMH support per view */
 	XChangeProperty(dpy, root, netatom[NetSupported], XA_ATOM, 32,
 		PropModeReplace, (unsigned char *) netatom, NetLast);
@@ -4714,7 +4753,15 @@ showhide(Client *c)
 		/* show clients top down */
 		XMoveResizeWindow(dpy, c->frame, c->x, c->y,
 			c->w - 2 * c->bw, c->h - 2 * c->bw);
+		/* Composited, the map paints the frame's background once, then
+		 * it is None: a client that unmaps or destroys its window leaves
+		 * its last image in the frame for the fade-out. */
+		if (compon && !c->mapped)
+			XSetWindowBackground(dpy, c->frame,
+				framepixel(c, scheme[SchemeNorm][ColBorder].pixel));
 		XMapWindow(dpy, c->frame);
+		if (compon)
+			XSetWindowBackgroundPixmap(dpy, c->frame, None);
 		if (!c->mapped) {
 			/* The client window stays mapped; when its frame is
 			 * remapped the server may not send it an Expose, so the
@@ -5902,8 +5949,11 @@ unmanage(Client *c, int destroyed)
 	Monitor *m = c->mon;
 	Window frame = c->frame;
 
-	if (!cleaningup)
+	if (!cleaningup) {
 		ipcwindowevent(c, "close");
+		if (c->mapped)
+			compfadeout(frame);
+	}
 	treeforget(c);
 	detach(c);
 	detachstack(c);
@@ -6916,7 +6966,7 @@ vsyncdone(XEvent *ev)
 
 	if (presentop < 0 || ev->type != GenericEvent
 	|| ev->xcookie.extension != presentop
-	|| !XGetEventData(dpy, &ev->xcookie))
+	|| (!ev->xcookie.data && !XGetEventData(dpy, &ev->xcookie)))
 		return 0;
 	ce = ev->xcookie.data;
 	if (ev->xcookie.evtype == PresentCompleteNotify
@@ -6946,7 +6996,8 @@ xerror(Display *d, XErrorEvent *ee)
 	|| (ee->request_code == X_ConfigureWindow && ee->error_code == BadMatch)
 	|| (ee->request_code == X_GrabButton && ee->error_code == BadAccess)
 	|| (ee->request_code == X_GrabKey && ee->error_code == BadAccess)
-	|| (ee->request_code == X_CopyArea && ee->error_code == BadDrawable))
+	|| (ee->request_code == X_CopyArea && ee->error_code == BadDrawable)
+	|| compignore(ee))
 		return 0;
 	fprintf(stderr, "dwm: fatal error: request code=%d, error code=%d\n",
 		ee->request_code, ee->error_code);
@@ -7592,6 +7643,7 @@ cpclick(XButtonPressedEvent *ev)
 }
 
 #include "ipc.c"
+#include "comp.c"
 
 int
 main(int argc, char *argv[])
