@@ -138,6 +138,10 @@ on a task label moves the focused window to that task.
 on a tag label views that tag; on a taskbar entry focuses that window, or
 minimizes it when it is already focused, or restores it when it is
 minimized; on the status text opens the polybar calendar popup.
+Dragging a taskbar entry with Button1 and dropping it on a tag label sends
+that window to the tag (in its task); dropping it on a task label sends it
+to that task, keeping its tags. The label under the pointer is framed while
+dragging; on another monitor's bar the window also moves to that monitor.
 .TP
 .B Mod\-Button2
 on a taskbar entry swaps the focused window with the master (tiled layouts

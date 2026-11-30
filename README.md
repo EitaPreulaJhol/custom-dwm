@@ -38,6 +38,11 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   `Iconic` with `_NET_WM_STATE_HIDDEN`; a client's own minimize button
   (`WM_CHANGE_STATE`) and `_NET_ACTIVE_WINDOW` work too, and the state
   survives restarts.
+- **Drag from the taskbar** - drag an entry onto a tag to send the window to
+  that workspace of its task, or onto a task to send it to that task (same
+  tag); the cell under the pointer is framed while dragging. On another
+  monitor's bar the window moves to that monitor too. A drop anywhere else
+  does nothing.
 - **Tasks** - groups of workspaces shown left of the tags. Each task has its
   own tags 1–10 with their own windows, layouts and factors, and remembers
   the viewed tags and the focused window of every monitor; the active task is
@@ -222,7 +227,7 @@ The mode keys are grabbed, so the focused client does not swallow them.
 
 Bar clicks: tasks switch (`Button3` renames, `Shift+Button3` picks the
 border colour of its windows, `Mod`+click moves the window there), tags switch, taskbar entries focus the window (the focused one is
-minimized, a minimized one restored), the clock area opens the polybar calendar popup.
+minimized, a minimized one restored) and can be dragged onto a tag or a task to move the window there, the clock area opens the polybar calendar popup.
 
 ## Tests
 
@@ -256,7 +261,7 @@ colour (picker, IPC, file, restart); `test/titlebar.sh` builds with
 `showtitlebar = 0` and checks that no window gets a title bar and that only
 the focused stacked/tabbed container shows its one-line strip; `test/minimize.sh` covers minimizing from the
 taskbar (tiled, floating and tabbed windows, client and pager requests,
-restart); `test/ewmh.sh`
+restart); `test/taskdrag.sh` covers dragging taskbar entries onto tags and tasks; `test/ewmh.sh`
 covers the EWMH/Motif support, ARGB frames, drag-to-swap,
 40 tabs and the icon theme fallback (PNG and SVG); `test/tree.sh` covers the
 container tree (split, stacked/tabbed strips, toggle split, focus and move

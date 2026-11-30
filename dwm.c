@@ -310,7 +310,7 @@ static void focusmon(const Arg *arg);
 static void focusstack(const Arg *arg);
 static void floatnatural(Client *c);
 static void focustab(const Arg *arg);
-static void focustask(const Arg *arg);
+static void taskdrag(const Arg *arg);
 static Atom getatomprop(Client *c, Atom prop);
 static int getrootptr(int *x, int *y);
 static long getstate(Window w);
@@ -505,6 +505,10 @@ static int stateready;     /* scan() finished: state may be saved */
 static char (*tasknames)[TASKNAMELEN];
 static int ntasks = 0, seltask = 0, prevtask = 0;
 static int renaming = -1;  /* task whose label is being edited in the bar */
+/* taskbar entry being dragged: the bar cell under the pointer (ClkTaskCell
+ * or ClkTagBar, index dropidx) on dropmon is framed */
+static Monitor *dropmon;
+static int dropclick = -1, dropidx;
 /* per-task window border colour: the focus outline and the focused frame's
  * border of that task's windows; hex "" = the default (SchemeAccent) */
 typedef struct {
@@ -905,6 +909,34 @@ attachstack(Client *c)
 	c->mon->stack = c;
 }
 
+/* What x (bar-local) is on in m's bar: a task cell (arg->i: the task), a
+ * tag (arg->ui: its mask), a taskbar entry (arg->i: its index), the status
+ * text, or nothing (ClkRootWin). */
+static unsigned int
+barclick(Monitor *m, int x, Arg *arg)
+{
+	unsigned int i;
+
+	for (i = 0; i < (unsigned int)ntasks; i++)
+		if (x >= m->taskcellx[i] && x < m->taskcellx[i + 1]) {
+			arg->i = (int)i;
+			return ClkTaskCell;
+		}
+	for (i = 0; i < LENGTH(tags); i++)
+		if (x >= m->tagx[i] && x < m->tagx[i + 1]) {
+			arg->ui = 1 << i;
+			return ClkTagBar;
+		}
+	for (i = 0; i < (unsigned int)m->taskn; i++)
+		if (x >= m->taskx[i] && x < m->taskx[i + 1]) {
+			arg->i = (int)i;
+			return ClkTaskBar;
+		}
+	if (m->statusx >= 0 && x >= m->statusx && x < m->barw)
+		return ClkStatusText;
+	return ClkRootWin;
+}
+
 void
 buttonpress(XEvent *e)
 {
@@ -939,29 +971,7 @@ buttonpress(XEvent *e)
 		focus(NULL);
 	}
 	if (ev->window == selmon->barwin) {
-		for (i = 0; i < (unsigned int)ntasks; i++)
-			if (ev->x >= selmon->taskcellx[i] && ev->x < selmon->taskcellx[i + 1]) {
-				click = ClkTaskCell;
-				arg.i = (int)i;
-				break;
-			}
-		for (i = 0; click == ClkRootWin && i < LENGTH(tags); i++)
-			if (ev->x >= selmon->tagx[i] && ev->x < selmon->tagx[i + 1]) {
-				click = ClkTagBar;
-				arg.ui = 1 << i;
-				break;
-			}
-		if (click == ClkRootWin) {
-			for (i = 0; i < (unsigned int)selmon->taskn; i++)
-				if (ev->x >= selmon->taskx[i] && ev->x < selmon->taskx[i + 1]) {
-					click = ClkTaskBar;
-					arg.i = i;
-					break;
-				}
-			if (i == (unsigned int)selmon->taskn && selmon->statusx >= 0
-			&& ev->x >= selmon->statusx && ev->x < selmon->barw)
-				click = ClkStatusText;
-		}
+		click = barclick(selmon, ev->x, &arg);
 	} else if ((n = wintodeco(ev->window, NULL))) {
 		/* a title in a stacked/tabbed strip: that child's focused window */
 		if ((n = decochild(n, ev->x, ev->y)) && (l = nodefocusleaf(n)) && l->c) {
@@ -2098,6 +2108,14 @@ drawbar(Monitor *m)
 		x += drawtag(m, i, x, occ, urg);
 	}
 	m->tagx[LENGTH(tags)] = x;
+	if (m == dropmon && (dropclick == ClkTaskCell || dropclick == ClkTagBar)) {
+		int x0 = dropclick == ClkTaskCell ? m->taskcellx[dropidx] : m->tagx[dropidx];
+		int x1 = dropclick == ClkTaskCell ? m->taskcellx[dropidx + 1] : m->tagx[dropidx + 1];
+
+		setaccent(dropclick == ClkTaskCell ? dropidx : seltask);
+		drw_rect(drw, x0, 0, x1 - x0, bh, 0, 0);
+		drw_rect(drw, x0 + 1, 1, x1 - x0 - 2, bh - 2, 0, 0);
+	}
 
 	if (wmmode != ModeNormal)
 		x = drawmode(x);
@@ -2262,21 +2280,23 @@ focusmode(const Arg *arg)
 	}
 }
 
-void
-focustask(const Arg *arg)
+/* The client of taskbar entry i on selmon, if it is still there. */
+static Client *
+taskentry(int i)
 {
 	Client *c, *t;
 
-	if (arg->i < 0 || arg->i >= selmon->taskn)
-		return;
-	c = selmon->taskclients[arg->i];
-	if (!c)
-		return;
+	if (i < 0 || i >= selmon->taskn || !(c = selmon->taskclients[i]))
+		return NULL;
 	for (t = selmon->clients; t && t != c; t = t->next);
-	if (!t || !ONVIEW(c))
-		return;
-	/* like a Windows taskbar: the focused window minimizes, a minimized
-	 * one comes back, any other one gets the focus */
+	return t && ONVIEW(c) ? c : NULL;
+}
+
+/* like a Windows taskbar: the focused window minimizes, a minimized one
+ * comes back, any other one gets the focus */
+static void
+taskactivate(Client *c)
+{
 	if (c->minimized)
 		setminimized(c, 0);
 	else if (c == selmon->sel)
@@ -2285,6 +2305,131 @@ focustask(const Arg *arg)
 		focus(c);
 		restack(selmon);
 	}
+}
+
+static int buttonheld(void);
+
+/* The events a taskbar drag handles; the rest wait in the queue, so the
+ * dragged client cannot be unmanaged under it. */
+static Bool
+taskdragpred(Display *d, XEvent *ev, XPointer arg)
+{
+	(void)d;
+	(void)arg;
+	return ev->type == ButtonPress || ev->type == ButtonRelease
+		|| ev->type == MotionNotify || ev->type == Expose
+		|| ev->type == ConfigureRequest || ev->type == MapRequest;
+}
+
+/* The bar cell under the root position x,y: a task cell or a tag, with the
+ * monitor whose bar it is in *mp; ClkRootWin for anything else. */
+static int
+dropat(int x, int y, Monitor **mp, int *idx)
+{
+	Monitor *m;
+	Arg a = {0};
+	unsigned int click, i;
+
+	for (m = mons; m; m = m->next) {
+		if (!m->showbar || x < m->barwx || x >= m->barwx + m->barww
+		|| y < m->barwy || y >= m->barwy + bh)
+			continue;
+		click = barclick(m, x - m->barwx, &a);
+		if (click == ClkTaskCell)
+			*idx = a.i;
+		else if (click == ClkTagBar)
+			for (i = 0, *idx = 0; i < LENGTH(tags); i++)
+				if (a.ui == 1u << i)
+					*idx = (int)i;
+		if (click == ClkTaskCell || click == ClkTagBar) {
+			*mp = m;
+			return click;
+		}
+	}
+	*mp = NULL;
+	return ClkRootWin;
+}
+
+/* Button1 on a taskbar entry. A click is taskactivate(); a drag carries the
+ * window to the cell it is dropped on: a tag sends it to that workspace of
+ * its task, a task cell to that task (same tags). The bar of another
+ * monitor takes it to that monitor too. */
+void
+taskdrag(const Arg *arg)
+{
+	int x0, y0, x, y, dragging = 0, click, idx = 0, task;
+	unsigned int tags;
+	Client *c;
+	Monitor *m, *om;
+	XEvent ev;
+
+	if (!(c = taskentry(arg->i)))
+		return;
+	if (XGrabPointer(dpy, root, False, MOUSEMASK, GrabModeAsync, GrabModeAsync,
+		None, cursor[CurNormal]->cursor, CurrentTime) != GrabSuccess) {
+		taskactivate(c);
+		return;
+	}
+	if (!getrootptr(&x0, &y0) || !buttonheld()) {
+		XUngrabPointer(dpy, CurrentTime);
+		taskactivate(c);
+		return;
+	}
+	do {
+		XIfEvent(dpy, &ev, taskdragpred, NULL);
+		switch (ev.type) {
+		case ConfigureRequest:
+		case Expose:
+		case MapRequest:
+			handler[ev.type](&ev);
+			break;
+		case MotionNotify:
+			x = ev.xmotion.x_root;
+			y = ev.xmotion.y_root;
+			if (!dragging) {
+				if (abs(x - x0) < 5 && abs(y - y0) < 5)
+					break;
+				dragging = 1;
+				XChangeActivePointerGrab(dpy, MOUSEMASK,
+					cursor[CurMove]->cursor, CurrentTime);
+			}
+			om = dropmon;
+			click = dropat(x, y, &m, &idx);
+			if (m != om || click != dropclick || idx != dropidx) {
+				dropmon = m;
+				dropclick = click;
+				dropidx = idx;
+				if (om && om != m)
+					drawbar(om);
+				if (m)
+					drawbar(m);
+			}
+			break;
+		}
+	} while (ev.type != ButtonRelease);
+	XUngrabPointer(dpy, CurrentTime);
+	om = dropmon;
+	dropmon = NULL;
+	dropclick = -1;
+	if (om)
+		drawbar(om);
+	if (!dragging) {
+		taskactivate(c);
+		return;
+	}
+	click = dropat(ev.xbutton.x_root, ev.xbutton.y_root, &m, &idx);
+	if (click == ClkRootWin)
+		return;
+	task = click == ClkTaskCell ? idx : c->task;
+	tags = click == ClkTagBar ? 1u << idx : c->tags;
+	if (m != c->mon)
+		sendmon(c, m);
+	if (task == c->task && tags == c->tags)
+		return;
+	c->task = task;
+	c->tags = tags;
+	focus(NULL);
+	arrange(NULL);
 }
 
 /* Minimize: hide the window, the layout goes on without it. Restore: it

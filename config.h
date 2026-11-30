@@ -226,7 +226,7 @@ static const Button buttons[] = {
 	{ ClkTaskCell,          0,              Button3,        renametask,     {0} },
 	{ ClkTaskCell,          ShiftMask,      Button3,        taskcolorpick,  {0} },
 	{ ClkTagBar,            0,              Button1,        view,           {0} },
-	{ ClkTaskBar,           0,              Button1,        focustask,      {0} },
+	{ ClkTaskBar,           0,              Button1,        taskdrag,       {0} },
 	{ ClkStatusText,        0,              Button1,        spawn,          {.v = calendarcmd } },
 	{ ClkBorder,           0,              Button3,        resizemouse,    {0} },
 	{ ClkBorder,           MODKEY,         Button1,        movemouse,      {0} },
