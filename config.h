@@ -16,6 +16,7 @@ static const int topbar             = 1;        /* 0 means bottom bar */
 static const int barheight          = 18;       /* bar height in pixels (polybar theme.ini) */
 static const int showtitlebar       = 1;        /* 0: no per-window title bar; stacked/tabbed show one line, on the focused container only */
 static const int titleheight        = 18;       /* per-window title bar (i3 border normal) */
+static const int taskitemw          = 180;      /* fixed width of each open-app item in the bar (0: fit the title) */
 static const int icongap            = 6;        /* gap after the 16px app icon when shown */
 static const int gappx              = 10;       /* gaps between windows (i3: gaps inner 10, outer 0) */
 static const int gappo              = 10;       /* gaps around the monitor edge (uniform with inner) */

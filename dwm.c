@@ -299,7 +299,7 @@ static int drawseparator(int x);
 static int drawtag(Monitor *m, unsigned int i, int x, unsigned int occ, unsigned int urg);
 static void drawclienttitles(Client *c);
 static void drawtitle(Client *c, int focused);
-static void drawtask(Monitor *m, Client *c, int *x, int cap);
+static void drawtask(Monitor *m, Client *c, int *x, int cap, int fixw);
 static void drawtasks(Monitor *m, int x, int right);
 static void expose(XEvent *e);
 static void focus(Client *c);
@@ -1919,16 +1919,31 @@ taskwidth(Client *c, int cap)
 	return c->taskw + (c == c->mon->sel ? 2 : 0);
 }
 
+/* Title budget of an item exactly w px wide: the focus frame is always
+ * reserved, so focusing an item never changes where its title is cut. */
+static int
+fixedtaskcap(Client *c, int w)
+{
+	int cap = w - 2 - 2 * textwidth(" ") - (c->icon ? ICONSIZE + icongap : 0);
+
+	return cap > 1 ? cap : 1;
+}
+
+/* fixw > 0: the item is exactly fixw px wide (taskitemw), cap is ignored */
 void
-drawtask(Monitor *m, Client *c, int *x, int cap)
+drawtask(Monitor *m, Client *c, int *x, int cap, int fixw)
 {
 	int focused = c == m->sel;
 	int urgent = c->isurgent;
-	int w = taskwidth(c, cap);
-	int x0 = *x, tx;
+	int w, x0 = *x, tx;
 	int seltask = urgent ? SchemeTaskUrg : focused ? SchemeTaskSel
 		: c->minimized ? SchemeTagEmpty : SchemeTask; /* minimized: dimmed */
-	const char *title = tasktitle(c, cap);
+	const char *title;
+
+	if (fixw > 0)
+		cap = fixedtaskcap(c, fixw);
+	title = tasktitle(c, cap);
+	w = fixw > 0 ? fixw : taskwidth(c, cap);
 
 	if (focused || urgent) {
 		drw_setscheme(drw, scheme[seltask]);
@@ -1962,7 +1977,7 @@ void
 drawtasks(Monitor *m, int x, int right)
 {
 	Client *c, **list;
-	int n = 0, shown, i, avail, total, sepw, cap = 0, hidden = 0;
+	int n = 0, shown, i, avail, total, sepw, cap = 0, hidden = 0, fixw = 0;
 	int minpx = 56;
 
 	m->taskn = 0;
@@ -1978,6 +1993,36 @@ drawtasks(Monitor *m, int x, int right)
 	avail = right - x;
 	if (avail <= 0)
 		return;
+
+	if (taskitemw > 0) {
+		/* Fixed-width items: shrink them all evenly when they don't fit,
+		 * and past the minimum drop items behind a +N chip. */
+		int minw = minpx + 2 + 2 * textwidth(" ") + ICONSIZE + icongap;
+
+		fixw = taskitemw;
+		if (n * fixw + (n - 1) * sepw > avail)
+			fixw = (avail - (n - 1) * sepw) / n;
+		if (fixw < minw) {
+			shown = n;
+			while (shown > 0) {
+				char chip[32];
+				int t = shown * minw + (shown - 1) * sepw;
+				if (shown < n) {
+					snprintf(chip, sizeof chip, "+%d", n - shown);
+					t += sepw + textwidth(chip);
+				}
+				if (t <= avail)
+					break;
+				shown--;
+			}
+			if (!shown)
+				return;
+			hidden = n - shown;
+			n = shown;
+			fixw = minw;
+		}
+		goto draw;
+	}
 
 	total = (n - 1) * sepw;
 	for (i = 0; i < n; i++)
@@ -2022,10 +2067,11 @@ drawtasks(Monitor *m, int x, int right)
 		}
 	}
 
+draw:
 	shown = n;
 	for (i = 0; i < shown; i++) {
 		m->taskx[i] = x;
-		drawtask(m, list[i], &x, cap);
+		drawtask(m, list[i], &x, cap, fixw);
 		m->taskn = i + 1;
 		if (i + 1 < shown || hidden) {
 			drw_setscheme(drw, scheme[SchemeSeparator]);
