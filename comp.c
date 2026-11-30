@@ -871,6 +871,11 @@ comppaint(void)
 
 		for (i = 0; i < COMPBUFS; i++)
 			XFixesUnionRegion(dpy, compbufs[i].stale, compbufs[i].stale, compdirty);
+		/* A source picture's clip applies too: with compdirty still set
+		 * on the back buffer, only this frame's region would reach the
+		 * buffer and what it missed while others were shown would stay
+		 * old, which a page flip puts on screen every few frames. */
+		XFixesSetPictureClipRegion(dpy, compbackpict, 0, 0, None);
 		XFixesSetPictureClipRegion(dpy, compbufs[b].pict, 0, 0, compbufs[b].stale);
 		XRenderComposite(dpy, PictOpSrc, compbackpict, None, compbufs[b].pict,
 			0, 0, 0, 0, 0, 0, compw, comph);
