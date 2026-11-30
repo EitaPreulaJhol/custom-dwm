@@ -219,8 +219,9 @@ struct Node {
 	Window deco;     /* title strip of a Stacked/Tabbed container */
 	int decomapped, decoh;
 	int decox, decoy, decow; /* where the strip is */
-	int decoclipped;       /* showtitlebar 0: strip cut down to decoclip */
-	XRectangle decoclip;
+	int decoclipped;       /* showtitlebar 0: strip cut down to decorects */
+	XRectangle *decorects; /* the focused tab and the inactive tabs' icons */
+	int ndecorects;
 	unsigned int decogen;
 	/* placeholder of a loaded layout (layouts.c): a leaf without client
 	 * or window that the first window of this class and instance takes */
@@ -1768,7 +1769,20 @@ updateicon(Client *c)
 }
 
 
-/* Tag cell: " N" plus the occupied dot, with the 1px orange frame when
+/* The selected cell's outline, barframe px thick, in the current scheme's
+ * foreground (setaccent()). */
+static void
+drawbarframe(int x, int w)
+{
+	int t = MIN(barframe, MIN(w, bh) / 2);
+
+	drw_rect(drw, x, 0, w, t, 1, 0);
+	drw_rect(drw, x, bh - t, w, t, 1, 0);
+	drw_rect(drw, x, 0, t, bh, 1, 0);
+	drw_rect(drw, x + w - t, 0, t, bh, 1, 0);
+}
+
+/* Tag cell: " N" plus the occupied dot, with the orange frame when
  * selected (matches workspaces.py's styled()+framed() output). */
 int
 drawtag(Monitor *m, unsigned int i, int x, unsigned int occ, unsigned int urg)
@@ -1782,12 +1796,12 @@ drawtag(Monitor *m, unsigned int i, int x, unsigned int occ, unsigned int urg)
 	snprintf(num, sizeof num, " %s", tags[i]);
 	numw = textwidth(num);
 	dotw = textwidth("\xc2\xb7");
-	w = numw + dotw + (selected ? 2 : 0);
+	w = numw + dotw + (selected ? 2 * barframe : 0);
 
 	if (selected) {
 		drw_setscheme(drw, scheme[SchemeSel]);
 		drw_rect(drw, x, 0, w, bh, 1, 1);
-		tx = x + 1;
+		tx = x + barframe;
 	} else {
 		tx = x;
 		if (urgent) {
@@ -1807,10 +1821,7 @@ drawtag(Monitor *m, unsigned int i, int x, unsigned int occ, unsigned int urg)
 
 	if (selected) {
 		setaccent(seltask);
-		drw_rect(drw, x, 0, w, 1, 1, 0);
-		drw_rect(drw, x, bh - 1, w, 1, 1, 0);
-		drw_rect(drw, x, 0, 1, bh, 1, 0);
-		drw_rect(drw, x + w - 1, 0, 1, bh, 1, 0);
+		drawbarframe(x, w);
 	}
 	return w;
 }
@@ -1836,12 +1847,12 @@ drawtaskcell(Monitor *m, int i, int x, const unsigned int *occ)
 	}
 	numw = textwidth(text);
 	dotw = textwidth("\xc2\xb7");
-	w = numw + dotw + (selected ? 2 : 0);
+	w = numw + dotw + (selected ? 2 * barframe : 0);
 
 	if (selected) {
 		drw_setscheme(drw, scheme[SchemeSel]);
 		drw_rect(drw, x, 0, w, bh, 1, 1);
-		tx = x + 1;
+		tx = x + barframe;
 	} else {
 		tx = x;
 		if (urgent) {
@@ -1861,10 +1872,7 @@ drawtaskcell(Monitor *m, int i, int x, const unsigned int *occ)
 
 	if (selected) {
 		setaccent(i);
-		drw_rect(drw, x, 0, w, 1, 1, 0);
-		drw_rect(drw, x, bh - 1, w, 1, 1, 0);
-		drw_rect(drw, x, 0, 1, bh, 1, 0);
-		drw_rect(drw, x + w - 1, 0, 1, bh, 1, 0);
+		drawbarframe(x, w);
 	}
 	return w;
 }
@@ -1941,7 +1949,7 @@ drawclienttitles(Client *c)
 		return;
 	if (!showtitlebar) {
 		/* only the focused window has a title, in its container's strip */
-		if (c == selmon->sel && c->mon->stripnode)
+		if (c->mon->stripnode && leafof(c->mon->stripnode, c))
 			drawdeco(c->mon->stripnode);
 		return;
 	}
@@ -1978,8 +1986,8 @@ int
 taskwidth(Client *c, int cap)
 {
 	tasktitle(c, cap);
-	/* 1px focus frame on each side */
-	return c->taskw + (c == c->mon->sel ? 2 : 0);
+	/* barframe px focus frame on each side */
+	return c->taskw + (c == c->mon->sel ? 2 * barframe : 0);
 }
 
 /* Title budget of an item exactly w px wide: the focus frame is always
@@ -1987,7 +1995,7 @@ taskwidth(Client *c, int cap)
 static int
 fixedtaskcap(Client *c, int w)
 {
-	int cap = w - 2 - 2 * textwidth(" ") - (c->icon ? ICONSIZE + icongap : 0);
+	int cap = w - 2 * barframe - 2 * textwidth(" ") - (c->icon ? ICONSIZE + icongap : 0);
 
 	return cap > 1 ? cap : 1;
 }
@@ -2013,7 +2021,7 @@ drawtask(Monitor *m, Client *c, int *x, int cap, int fixw)
 		drw_rect(drw, x0, 0, w, bh, 1, 1);
 	}
 
-	tx = x0 + (focused ? 1 : 0);
+	tx = x0 + (focused ? barframe : 0);
 	drw_setscheme(drw, scheme[seltask]);
 	drw_text(drw, tx, 0, textwidth(" "), bh, 0, " ", 0);
 	tx += textwidth(" ");
@@ -2028,10 +2036,7 @@ drawtask(Monitor *m, Client *c, int *x, int cap, int fixw)
 
 	if (focused) {
 		setaccent(c->task);
-		drw_rect(drw, x0, 0, w, 1, 1, 0);
-		drw_rect(drw, x0, bh - 1, w, 1, 1, 0);
-		drw_rect(drw, x0, 0, 1, bh, 1, 0);
-		drw_rect(drw, x0 + w - 1, 0, 1, bh, 1, 0);
+		drawbarframe(x0, w);
 	}
 	*x = x0 + w;
 }
@@ -2073,7 +2078,7 @@ drawtasks(Monitor *m, int x, int right)
 	if (taskitemw > 0) {
 		/* Fixed-width items: shrink them all evenly when they don't fit,
 		 * and past the minimum drop items behind a +N chip. */
-		int minw = minpx + 2 + 2 * textwidth(" ") + ICONSIZE + icongap;
+		int minw = minpx + 2 * barframe + 2 * textwidth(" ") + ICONSIZE + icongap;
 
 		fixw = taskitemw;
 		if (n * fixw + (n - 1) * sepw > avail)
@@ -4959,6 +4964,7 @@ nodefree(Node *n)
 	}
 	if (n->deco)
 		XDestroyWindow(dpy, n->deco);
+	free(n->decorects);
 	free(n->swclass);
 	free(n->swinstance);
 	for (m = mons; m; m = m->next)
@@ -5476,35 +5482,102 @@ decocell(Node *n, int i, int k, int *x, int *y, int *w, int *h)
 	}
 }
 
+/* showtitlebar 0, tabbed: the chip that stands for an inactive tab, the
+ * app's icon at the start of the tab's cell i of k; 0 when the cell is too
+ * narrow for it. */
+static int
+tabchip(Node *n, int i, int k, XRectangle *r)
+{
+	int x, y, w, h;
+
+	decocell(n, i, k, &x, &y, &w, &h);
+	if (w < ICONSIZE + 8 || h < 1)
+		return 0;
+	r->x = x + 4;
+	r->y = 0;
+	r->width = ICONSIZE + 4;
+	r->height = h;
+	return 1;
+}
+
 /* showtitlebar 0: a tabbed strip is only the focused window's tab, at its
- * place among the tabs; the rest of the strip is cut away (the outline
- * steps down around it). Every other strip is whole. */
+ * place among the tabs, plus a chip with the icon of every other tab; the
+ * rest of the strip is cut away (the outline steps down around the focused
+ * tab). Every other strip is whole. */
 static void
 decoclip(Node *n, int k, Node *vis)
 {
-	XRectangle r = { 0, 0, 0, 0 };
+	XRectangle *r = NULL;
 	Node *ch;
-	int i = 0, x, y, w, h, clip = !showtitlebar && n->layout == Tabbed && k > 1;
+	int i = 0, nr = 0, x, y, w, h, clip = !showtitlebar && n->layout == Tabbed && k > 1;
 
 	if (clip) {
-		for (ch = n->first; ch && ch != vis; ch = ch->next)
-			if (ch->present)
-				i++;
-		decocell(n, i, k, &x, &y, &w, &h);
-		r.x = x;
-		r.width = w;
-		r.height = h;
+		r = ecalloc(k, sizeof *r);
+		for (ch = n->first; ch; ch = ch->next) {
+			if (!ch->present)
+				continue;
+			if (ch == vis) {
+				decocell(n, i, k, &x, &y, &w, &h);
+				r[nr].x = x;
+				r[nr].width = w;
+				r[nr++].height = h;
+			} else if (tabchip(n, i, k, &r[nr]))
+				nr++;
+			i++;
+		}
 	}
-	if (clip == n->decoclipped && (!clip || (r.x == n->decoclip.x
-	&& r.width == n->decoclip.width && r.height == n->decoclip.height)))
+	if (clip == n->decoclipped && (!clip || (nr == n->ndecorects
+	&& !memcmp(r, n->decorects, nr * sizeof *r)))) {
+		free(r);
 		return;
+	}
 	if (clip)
-		XShapeCombineRectangles(dpy, n->deco, ShapeBounding, 0, 0, &r, 1,
+		XShapeCombineRectangles(dpy, n->deco, ShapeBounding, 0, 0, r, nr,
 			ShapeSet, Unsorted);
 	else
 		XShapeCombineMask(dpy, n->deco, ShapeBounding, 0, 0, None, ShapeSet);
 	n->decoclipped = clip;
-	n->decoclip = r;
+	free(n->decorects);
+	n->decorects = r;
+	n->ndecorects = nr;
+}
+
+/* Draw the chip r of the inactive tab ch (tabchip()): its window's icon,
+ * dimmed, or the first letter of its class without one. */
+static void
+drawtabchip(Node *n, Node *ch, XRectangle *r)
+{
+	static uint32_t dim[ICONSIZE * ICONSIZE];
+	Node *l = nodefocusleaf(ch);
+	Client *c = l ? l->c : NULL;
+	int schemeidx = nodeurgent(ch) ? SchemeUrg : SchemeNorm, i;
+	char letter[8];
+
+	drw_setscheme(drw, scheme[schemeidx]);
+	drw_rect(drw, 0, 0, r->width, r->height, 1, 1);
+	if (c && c->icon) {
+		/* premultiplied ARGB: scaling every channel fades it */
+		for (i = 0; i < ICONSIZE * ICONSIZE; i++) {
+			uint32_t p = c->icon[i];
+			dim[i] = (((p >> 24) * 150 / 255) << 24)
+				| ((((p >> 16) & 0xff) * 150 / 255) << 16)
+				| ((((p >> 8) & 0xff) * 150 / 255) << 8)
+				| ((p & 0xff) * 150 / 255);
+		}
+		drw_icon(drw, 2, (r->height - ICONSIZE) / 2, dim,
+			&scheme[schemeidx][ColBg]);
+	} else if (c) {
+		const char *s = c->class[0] ? c->class : c->name;
+
+		snprintf(letter, sizeof letter, "%.1s", s);
+		letter[0] = toupper((unsigned char)letter[0]);
+		if (schemeidx == SchemeNorm)
+			drw_setscheme(drw, scheme[SchemeTagEmpty]);
+		drw_text(drw, 0, 0, r->width, r->height,
+			(r->width - textwidth(letter)) / 2, letter, 0);
+	}
+	XCopyArea(dpy, drw->drawable, n->deco, drw->gc, 0, 0, r->width,
+		r->height, r->x, r->y);
 }
 
 /* The title strip of a stacked/tabbed container: one cell per child with
@@ -5529,8 +5602,13 @@ drawdeco(Node *n)
 			continue;
 		if (!showtitlebar) {
 			/* one cell: the focused window's, as its own tab when tabbed
-			 * (decoclip() cut the strip down to it) */
+			 * (decoclip() cut the strip down to it), and an icon chip
+			 * for each other tab */
 			if (ch != vis) {
+				XRectangle r;
+
+				if (n->layout == Tabbed && k > 1 && tabchip(n, i, k, &r))
+					drawtabchip(n, ch, &r);
 				i++;
 				continue;
 			}
@@ -5595,8 +5673,22 @@ decochild(Node *n, int x, int y)
 	Node *ch;
 	int k = nodecount(n, 1), i = 0, cx, cy, cw, chh;
 
-	if (!showtitlebar) /* one cell (or tab): the focused window's */
+	if (!showtitlebar) {
+		/* one cell (or tab): the focused window's, and the icon chips
+		 * of the other tabs */
+		XRectangle r;
+
+		if (n->layout == Tabbed && k > 1)
+			for (ch = n->first; ch; ch = ch->next) {
+				if (!ch->present)
+					continue;
+				if (ch != nodeshown(n) && tabchip(n, i, k, &r)
+				&& x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+					return ch;
+				i++;
+			}
 		return x >= 0 && x < n->w && y >= 0 && y < n->decoh ? nodeshown(n) : NULL;
+	}
 	for (ch = n->first; ch; ch = ch->next) {
 		if (!ch->present)
 			continue;

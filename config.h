@@ -14,6 +14,7 @@ static const int systrayicon         = 16;       /* tray icon size (polybar tray
 static const int showbar            = 1;        /* 0 means no bar */
 static const int topbar             = 1;        /* 0 means bottom bar */
 static const int barheight          = 18;       /* bar height in pixels (polybar theme.ini) */
+static const int barframe           = 2;        /* outline of the selected task, tag and taskbar entry, in px */
 static const int showtitlebar       = 1;        /* 0: no per-window title bar; stacked/tabbed show one line, on the focused container only */
 static const int titleheight        = 18;       /* per-window title bar (i3 border normal) */
 static const int taskitemw          = 180;      /* fixed width of each open-app item in the bar (0: fit the title) */
