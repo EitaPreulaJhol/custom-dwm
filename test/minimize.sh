@@ -85,6 +85,18 @@ B=$(open two)
 C=$(open three)
 XA=$(entryof "$A") XB=$(entryof "$B") XC=$(entryof "$C")
 echo "entries one=$XA two=$XB three=$XC" >>"$OUT"
+xof() { geom "$1" | cut -d, -f1; }
+# the taskbar lists the windows in the order they are on screen
+check "screen order one two three" yes "$([ "$(xof "$A")" -lt "$(xof "$B")" ] && [ "$(xof "$B")" -lt "$(xof "$C")" ] && echo yes || echo no)"
+check "taskbar order one two three" yes "$([ "$XA" -lt "$XB" ] && [ "$XB" -lt "$XC" ] && echo yes || echo no)"
+# and follows a window moved in the tree
+activate "$A"
+key super+shift+Right
+XA2=$(entryof "$A") XB2=$(entryof "$B")
+check "moved one right of two on screen" yes "$([ "$(xof "$B")" -lt "$(xof "$A")" ] && echo yes || echo no)"
+check "moved one right of two in the taskbar" yes "$([ "$XB2" -lt "$XA2" ] && echo yes || echo no)"
+key super+shift+Left
+XA=$(entryof "$A") XB=$(entryof "$B") XC=$(entryof "$C")
 activate "$B"
 GA=$(geom "$A") GB=$(geom "$B") GC=$(geom "$C")
 echo "before: $GA | $GB | $GC" >>"$OUT"

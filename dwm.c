@@ -2040,15 +2040,28 @@ void
 drawtasks(Monitor *m, int x, int right)
 {
 	Client *c, **list;
-	int n = 0, shown, i, avail, total, sepw, cap = 0, hidden = 0, fixw = 0;
+	Node *t;
+	int n = 0, shown, i, j, ntree, avail, total, sepw, cap = 0, hidden = 0, fixw = 0;
 	int minpx = 56;
 
 	m->taskn = 0;
 	ensuremoncap(m);
 	list = m->taskclients;
-	for (c = m->clients; c; c = c->next)
-		if (ONVIEW(c))
+	/* Same order as on screen: the tiled windows as the container tree
+	 * lays them out, then the rest (floating, other viewed tags) in
+	 * client-list order. */
+	for (t = TREE(m); t; t = nodewalk(t))
+		if (t->leaf && (c = t->c) && c->mon == m && ONVIEW(c))
 			list[n++] = c;
+	ntree = n;
+	for (c = m->clients; c; c = c->next) {
+		if (!ONVIEW(c))
+			continue;
+		for (j = 0; j < ntree && list[j] != c; j++)
+			;
+		if (j == ntree)
+			list[n++] = c;
+	}
 	if (!n)
 		return;
 
