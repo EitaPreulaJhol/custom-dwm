@@ -2,7 +2,9 @@
 # Built-in compositor: dwm owns _NET_WM_CM_S0, a new window fades in from
 # the desktop to its colour and a closed one fades back out, both within
 # fadeduration (0.25s), frames go out once per vblank (Present), and the
-# screen shows the windows once settled.
+# screen shows the windows once settled. Windows of a tag fade out and in
+# when it is left and shown again, a window the layout shrinks slides to
+# its new size (slideduration), and the overview popup fades in and out.
 # Exits non-zero on failure.
 set -u
 
@@ -10,6 +12,7 @@ make -s clean all || exit 1
 cc -O2 -o /tmp/setbg test/setbg.c -lX11 || exit 1
 cc -O2 -o /tmp/ewmhwin test/ewmhwin.c -lX11 || exit 1
 cc -O2 -o /tmp/pixelprobe test/pixelprobe.c -lX11 || exit 1
+cc -O2 -o /tmp/rowprobe test/rowprobe.c -lX11 || exit 1
 cc -O2 -o /tmp/vsyncprobe test/vsyncprobe.c -lX11 -lXpresent || exit 1
 
 export HOME=/tmp/comphome
@@ -118,22 +121,77 @@ N=$(between $WIN $BG /tmp/fadeout2.txt)
 [ "$N" -ge 3 ] && pass "Mod+q fades out ($N)" || fail "Mod+q fade out: only $N intermediate samples"
 [ "$(lastcol /tmp/fadeout2.txt)" = "$BG" ] && pass "desktop back after Mod+q" || fail "Mod+q ends at $(lastcol /tmp/fadeout2.txt)"
 
-# two tiled windows: both on screen after the fades, tag switch repaints
+# two tiled windows: both on screen after the fades
 /tmp/ewmhwin left left >/dev/null 2>&1 &
 sleep 0.5
 /tmp/ewmhwin right right >/dev/null 2>&1 &
+RIGHT=$!
 sleep 0.6
 L=$(/tmp/pixelprobe 340 400 1 | lastcol /dev/stdin)
 R=$(/tmp/pixelprobe 1020 400 1 | lastcol /dev/stdin)
 [ "$L" = "$WIN" ] && [ "$R" = "$WIN" ] && pass "two tiled windows painted" || fail "tiled: left=$L right=$R"
+/tmp/pixelprobe 340 400 600 >/tmp/tagout.txt &
+PP=$!
+sleep 0.05
 xdotool key --clearmodifiers super+2
-sleep 0.3
-C=$(/tmp/pixelprobe 340 400 1 | lastcol /dev/stdin)
-[ "$C" = "$BG" ] && pass "empty tag shows the desktop" || fail "tag 2: got $C"
+wait $PP
+N=$(between $WIN $BG /tmp/tagout.txt)
+[ "$N" -ge 3 ] && pass "leaving the tag fades its windows out ($N)" || fail "tag fade out: only $N intermediate samples"
+[ "$(lastcol /tmp/tagout.txt)" = "$BG" ] && pass "empty tag shows the desktop" || fail "tag 2: got $(lastcol /tmp/tagout.txt)"
+/tmp/pixelprobe 340 400 600 >/tmp/tagin.txt &
+PP=$!
+sleep 0.05
 xdotool key --clearmodifiers super+1
-sleep 0.3
-L=$(/tmp/pixelprobe 340 400 1 | lastcol /dev/stdin)
-[ "$L" = "$WIN" ] && pass "windows back on tag 1, no fade" || fail "tag 1 again: got $L"
+wait $PP
+N=$(between $BG $WIN /tmp/tagin.txt)
+[ "$N" -ge 3 ] && pass "showing the tag fades its windows in ($N)" || fail "tag fade in: only $N intermediate samples"
+[ "$(lastcol /tmp/tagin.txt)" = "$WIN" ] && pass "windows back on tag 1" || fail "tag 1 again: got $(lastcol /tmp/tagin.txt)"
+
+# the overview popup (Mod+o) fades in and out over the windows
+xdotool key --clearmodifiers super+o
+sleep 0.4
+OV=$(/tmp/pixelprobe 340 400 1 | lastcol /dev/stdin)
+xdotool key --clearmodifiers Escape
+sleep 0.4
+if [ "$OV" != "$WIN" ]; then
+	/tmp/pixelprobe 340 400 600 >/tmp/ovin.txt &
+	PP=$!
+	sleep 0.05
+	xdotool key --clearmodifiers super+o
+	wait $PP
+	N=$(between $WIN $OV /tmp/ovin.txt)
+	[ "$N" -ge 3 ] && pass "overview fades in ($N)" || fail "overview fade in: only $N intermediate samples"
+	/tmp/pixelprobe 340 400 600 >/tmp/ovout.txt &
+	PP=$!
+	sleep 0.05
+	xdotool key --clearmodifiers Escape
+	wait $PP
+	N=$(between $OV $WIN /tmp/ovout.txt)
+	[ "$N" -ge 3 ] && pass "overview fades out ($N)" || fail "overview fade out: only $N intermediate samples"
+	[ "$(lastcol /tmp/ovout.txt)" = "$WIN" ] && pass "windows back after the overview" || fail "after overview: got $(lastcol /tmp/ovout.txt)"
+else
+	fail "overview not shown at 340,400"
+fi
+
+# the right window closes: the left one (focused, so the outline is not in
+# the way) slides from the half to the full width while the other fades
+# out; of the stretch the right one covered (700-1340, 640 pixels), the left
+# one covers less at first and all of it at the end. Without the slide it
+# would cover it all at once, under the fading ghost.
+./dwm-msg focus left >/dev/null
+sleep 0.4
+/tmp/rowprobe $Y 700 700 1340 $WIN >/tmp/slide.txt &
+PP=$!
+sleep 0.05
+kill $RIGHT
+wait $PP
+MIN=$(awk 'NR > 1 {print $2}' /tmp/slide.txt | sort -n | head -1)
+LAST=$(tail -1 /tmp/slide.txt | awk '{print $2}')
+STEPS=$(awk 'NR > 1 && $2 > 20 && $2 < 620' /tmp/slide.txt | wc -l)
+echo "slide: least covered $MIN, $STEPS steps between, ends at $LAST" >>"$OUT"
+[ -n "$MIN" ] && [ "$MIN" -lt 600 ] && [ "$STEPS" -ge 3 ] && pass "layout change slides ($STEPS steps)" \
+	|| fail "slide: least covered ${MIN:-none}, $STEPS steps"
+[ "$LAST" -ge 635 ] && pass "slide ends at the full width ($LAST)" || fail "slide ends covering $LAST"
 
 kill -0 $DWM_PID 2>/dev/null && pass "dwm alive" || fail "dwm died"
 grep -i "error\|composit" /tmp/dwm.log >>"$OUT" 2>/dev/null

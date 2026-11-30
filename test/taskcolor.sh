@@ -69,6 +69,7 @@ geom() { # window name -> "x y w h" (absolute), empty when not viewable
 }
 # colour of the focus outline: the middle of its left edge
 outline() {
+	sleep 0.35 # it fades out and in (fadeduration) when it moves
 	set -- $(geom dwm-focus-outline)
 	[ $# -eq 4 ] && pixel "$1" $(($2 + $4 / 2)) || echo none
 }

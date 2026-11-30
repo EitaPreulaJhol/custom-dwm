@@ -216,6 +216,7 @@ struct Node {
 	int x, y, w, h;  /* area of the last layout */
 	Window deco;     /* title strip of a Stacked/Tabbed container */
 	int decomapped, decoh;
+	int decox, decoy, decow; /* where the strip is */
 	int decoclipped;       /* showtitlebar 0: strip cut down to decoclip */
 	XRectangle decoclip;
 	unsigned int decogen;
@@ -418,7 +419,8 @@ static void compcleanup(void);
 static int compwants(XEvent *ev);
 static int compdragevent(XEvent *ev, int keep);
 static int compevent(XEvent *ev);
-static void compfadein(Window w);
+static void compfadein(Window w, int resume);
+static void compslide(Window w, int x, int y, int ow, int oh, int animate);
 static void compfadeout(Window w);
 static int comptimeout(void);
 static void comppaint(void);
@@ -517,6 +519,11 @@ static int restartwm;      /* re-exec after cleanup() */
 static int cleaningup;     /* cleanup() runs: keep the saved state */
 static int compon;         /* the built-in compositor runs (comp.c) */
 static int stateready;     /* scan() finished: state may be saved */
+static int mousedrag;      /* a mouse move/resize loop runs: no animation */
+static int layoutpass;     /* arrange() runs: frames it moves slide */
+/* the compositor animates what dwm shows and hides (not while adopting
+ * windows, cleaning up or following the pointer) */
+#define ANIMATE                 (compon && stateready && !cleaningup && !mousedrag)
 static char (*tasknames)[TASKNAMELEN];
 static int ntasks = 0, seltask = 0, prevtask = 0;
 static int renaming = -1;  /* task whose label is being edited in the bar */
@@ -870,6 +877,7 @@ applysizehints(Client *c, int *x, int *y, int *w, int *h, int interact)
 void
 arrange(Monitor *m)
 {
+	layoutpass++;
 	if (m) {
 		treeprepare(m);
 		showhide(m->stack);
@@ -885,6 +893,7 @@ arrange(Monitor *m)
 		restack(m);
 	}
 	outlineupdate();
+	layoutpass--;
 	savestate();
 }
 
@@ -905,6 +914,8 @@ arrangemon(Monitor *m)
 	for (i = 0; i < ntasks * NTAGS; i++)
 		for (n = m->trees[i]; n; n = nodewalk(n))
 			if (n->decomapped && n->decogen != m->decogen) {
+				if (ANIMATE)
+					compfadeout(n->deco);
 				XUnmapWindow(dpy, n->deco);
 				n->decomapped = 0;
 			}
@@ -2985,9 +2996,7 @@ manage(Window w, XWindowAttributes *wa, int adopt)
 		c->titlemapped = 1;
 	}
 	setframeextents(c->win, c->bw, c->th, c->extents);
-	arrange(c->mon);
-	if (!adopt && c->mapped)
-		compfadein(c->frame);
+	arrange(c->mon); /* showhide() fades the frame in */
 	drawtitle(c, c == selmon->sel);
 	focus(NULL);
 	ipcwindowevent(c, "new");
@@ -3178,6 +3187,7 @@ dragmove(Client *c)
 		return;
 	}
 	vsyncreset();
+	mousedrag = 1;
 	do {
 		compifevent(&ev, dragpred);
 		if (compdragevent(&ev, 1))
@@ -3222,6 +3232,7 @@ dragmove(Client *c)
 		}
 	} while (ev.type != ButtonRelease);
 	XUngrabPointer(dpy, CurrentTime);
+	mousedrag = 0;
 	if (tiled) {
 		x = ev.xbutton.x_root;
 		y = ev.xbutton.y_root;
@@ -3411,6 +3422,8 @@ static void
 outlinehide(void)
 {
 	if (outlinewin && outlinemapped) {
+		if (ANIMATE)
+			compfadeout(outlinewin);
 		XUnmapWindow(dpy, outlinewin);
 		outlinemapped = 0;
 	}
@@ -3426,7 +3439,7 @@ outlineupdate(void)
 	XWindowChanges wc;
 	XRectangle tab;
 	Client *c;
-	int hastab, t = (int)outlinepx;
+	int hastab, moved = 0, t = (int)outlinepx;
 	int x, y, w, h, bx, by, bw, bht;
 	unsigned long px;
 
@@ -3459,6 +3472,10 @@ outlineupdate(void)
 	|| w != outlinew || h != outlineh || hastab != outlinetabvalid
 	|| (hastab && (tab.x != outlinetab.x || tab.y != outlinetab.y
 	|| tab.width != outlinetab.width || tab.height != outlinetab.height))) {
+		/* moved to another window or reshaped: fades out there, in here */
+		moved = outlinemapped && ANIMATE;
+		if (moved)
+			compfadeout(outlinewin);
 		XMoveResizeWindow(dpy, outlinewin, x, y, w, h);
 		outlineshape(w, h, bw, hastab ? &tab : NULL);
 		outlinex = x;
@@ -3473,7 +3490,10 @@ outlineupdate(void)
 	if (!outlinemapped) {
 		XMapWindow(dpy, outlinewin);
 		outlinemapped = 1;
-	}
+		if (ANIMATE)
+			compfadein(outlinewin, 1);
+	} else if (moved)
+		compfadein(outlinewin, 0);
 
 	/* Stack immediately above the focused frame, so floating windows,
 	 * menus and notifications stacked higher stay visible. */
@@ -3937,6 +3957,8 @@ resizeclient(Client *c, int x, int y, int w, int h)
 	wc.width = fw;
 	wc.height = fh;
 	wc.border_width = c->bw;
+	/* a layout change slides the frame there; the mouse moves it at once */
+	compslide(c->frame, x, y, w, h, ANIMATE && layoutpass);
 	XConfigureWindow(dpy, c->frame, CWX|CWY|CWWidth|CWHeight|CWBorderWidth, &wc);
 	c->th = th;
 	if (th > 0 && c->title) {
@@ -4053,6 +4075,7 @@ dragresize(Client *c, int anchor)
 
 	px = py = 0;
 	vsyncreset();
+	mousedrag = 1;
 	do {
 		compifevent(&ev, dragpred);
 		if (compdragevent(&ev, 1))
@@ -4124,6 +4147,7 @@ dragresize(Client *c, int anchor)
 		}
 	} while (ev.type != ButtonRelease);
 	XUngrabPointer(dpy, CurrentTime);
+	mousedrag = 0;
 	while (XCheckMaskEvent(dpy, EnterWindowMask, &ev));
 	if ((m = recttomon(c->x, c->y, c->w, c->h)) != selmon) {
 		sendmon(c, m);
@@ -4762,6 +4786,9 @@ showhide(Client *c)
 		XMapWindow(dpy, c->frame);
 		if (compon)
 			XSetWindowBackgroundPixmap(dpy, c->frame, None);
+		/* opened, its tag shown, restored, or its tab selected */
+		if (!c->mapped && ANIMATE)
+			compfadein(c->frame, 1);
 		if (!c->mapped) {
 			/* The client window stays mapped; when its frame is
 			 * remapped the server may not send it an Expose, so the
@@ -4778,6 +4805,8 @@ showhide(Client *c)
 		/* hide clients bottom up */
 		showhide(c->snext);
 		if (c->mapped) {
+			if (ANIMATE)
+				compfadeout(c->frame);
 			XUnmapWindow(dpy, c->frame);
 			c->mapped = 0;
 		}
@@ -5280,6 +5309,7 @@ static void
 decoshow(Monitor *m, Node *n, int x, int y, int w, int h)
 {
 	XSetWindowAttributes wa;
+	int moved = 0, oldh = n->decoh;
 
 	n->decoh = h;
 	if (h < 1)
@@ -5294,12 +5324,24 @@ decoshow(Monitor *m, Node *n, int x, int y, int w, int h)
 			CWOverrideRedirect|CWBackPixel|CWEventMask, &wa);
 		XDefineCursor(dpy, n->deco, cursor[CurNormal]->cursor);
 		XStoreName(dpy, n->deco, "dwm-tabs");
-	} else
+	} else {
+		/* moved or resized: fades out there, in here */
+		moved = n->decomapped && ANIMATE && (x != n->decox
+			|| y != n->decoy || w != n->decow || h != oldh);
+		if (moved)
+			compfadeout(n->deco);
 		XMoveResizeWindow(dpy, n->deco, x, y, w, h);
+	}
+	n->decox = x;
+	n->decoy = y;
+	n->decow = w;
 	if (!n->decomapped) {
 		XMapWindow(dpy, n->deco);
 		n->decomapped = 1;
-	}
+		if (ANIMATE)
+			compfadein(n->deco, 1);
+	} else if (moved)
+		compfadein(n->deco, 0);
 	drawdeco(n);
 }
 
@@ -7177,6 +7219,8 @@ ovclose(void)
 	if (!ovactive)
 		return;
 	ovactive = 0;
+	if (ANIMATE)
+		compfadeout(ovwin);
 	XUnmapWindow(dpy, ovwin);
 	XUngrabKeyboard(dpy, CurrentTime);
 	XSync(dpy, False);
@@ -7240,6 +7284,8 @@ overview(const Arg *arg)
 	ovtag = (int)curtag(selmon);
 	ovactive = 1;
 	XMapRaised(dpy, ovwin);
+	if (ANIMATE)
+		compfadein(ovwin, 1);
 	ovdraw();
 }
 
@@ -7492,6 +7538,8 @@ cpclose(void)
 	if (!cpactive)
 		return;
 	cpactive = 0;
+	if (ANIMATE)
+		compfadeout(cpwin);
 	XUnmapWindow(dpy, cpwin);
 	XUngrabPointer(dpy, CurrentTime);
 	XUngrabKeyboard(dpy, CurrentTime);
@@ -7559,6 +7607,8 @@ taskcolorpick(const Arg *arg)
 	cpbuf[0] = '\0';
 	cpactive = 1;
 	XMapRaised(dpy, cpwin);
+	if (ANIMATE)
+		compfadein(cpwin, 1);
 	/* like a menu: a click on another client closes it (dwm's own windows,
 	 * the panel and the bars, still get theirs) */
 	XGrabPointer(dpy, root, True, ButtonPressMask, GrabModeAsync, GrabModeAsync,

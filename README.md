@@ -14,10 +14,16 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   the title bar of every window (move with `Mod`+drag); a stacked/tabbed
   container then shows its strip only while it holds the focused window, as
   one line with that window's icon and title.
-- **Built-in compositor and fades** - dwm composites the screen itself
+- **Built-in compositor and animations** - dwm composites the screen itself
   (XComposite, XDamage, XRender; no picom needed): a window fades in when it
   opens and out when it closes, in `fadeduration` seconds (0.25, `config.h`),
-  including when the application closes itself. ARGB windows are blended
+  including when the application closes itself. The same goes for windows
+  of a tag or task being left or shown, minimized or restored, a tab
+  selected in a stacked/tabbed container, the overview and colour picker
+  popups, the tab strips and the focus outline (which fades out where it
+  was and in where it goes). Windows that a layout change moves or resizes
+  slide there in `slideduration` seconds (0.2; 0 makes them jump); moving
+  or resizing with the mouse follows the pointer at once. ARGB windows are blended
   over what is below them. `compositor = 0` in `config.h` (or commenting
   `COMPOSITOR` in `config.mk`) leaves compositing to an external one; dwm
   also steps aside when another compositor already owns `_NET_WM_CM_S0`.

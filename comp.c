@@ -12,12 +12,17 @@
  * into a back buffer, then the back buffer onto the composite overlay
  * window, which takes no input.
  *
- * This is what lets windows fade: a new client's frame starts transparent
- * and reaches full opacity in fadeduration seconds; a closing one keeps
- * its last image (a "ghost" holding the frame's pixmap after the frame is
- * destroyed) and fades out over the new layout. A frame's background is
- * None while it is mapped, so a client that unmaps or destroys its window
- * does not wipe the image first.
+ * This is what lets windows fade: a frame, popup, tab strip or the focus
+ * outline that appears starts transparent and reaches full opacity in
+ * fadeduration seconds; one that goes away (closed, on another tag,
+ * minimized, or moved, for the outline and strips) leaves a "ghost", a copy
+ * of its last image that fades out where it was while the window itself
+ * goes on. A frame's background is None while it is mapped, so a client
+ * that unmaps or destroys its window does not wipe the image first.
+ *
+ * Frames that the layout moves or resizes slide there in slideduration
+ * seconds: the window is drawn at a rectangle going from where it was shown
+ * to its new place, its current image scaled to that size.
  *
  * With vsync (config.h) and the Present extension, a frame does not go
  * straight to the overlay: it is copied into one of COMPBUFS pixmaps and
@@ -45,16 +50,22 @@
 
 typedef struct CompWin CompWin;
 struct CompWin {
-	Window id;           /* None: a ghost, fading out after its window died */
+	Window id;           /* None: a ghost, fading out where its window was */
+	Window origin;       /* a ghost's window */
 	int x, y, w, h, bw;  /* w, h without the border */
-	int viewable, inputonly, argb;
+	int viewable, inputonly, argb, depth;
 	Visual *visual;
 	Damage damage;
 	Pixmap pixmap;       /* the window's contents (named on demand) */
 	Picture picture;
+	int pw, ph;          /* size of pixmap */
 	XserverRegion shape; /* bounding shape in root coordinates, or None */
 	double opacity, from, to, t0;
 	int fading;
+	int sliding;         /* shown at a rectangle going from s* to d* */
+	int fresh;           /* shown in this pass: placed, not slid */
+	int sx, sy, sw, sh, dx, dy, dw, dh; /* outer rectangles */
+	double st0, sprog;
 	CompWin *prev, *next; /* stacking order: compbottom ... comptop */
 };
 
@@ -155,11 +166,43 @@ compdirtyall(void)
 	compdirtyrect(0, 0, compw, comph);
 }
 
+/* Ease out: fast at first, settling at the end. */
+static double
+compease(double t)
+{
+	t = 1.0 - t;
+	return 1.0 - t * t * t;
+}
+
+/* The outer rectangle cw is shown at: its own, or one of its slide. */
+static void
+compdisp(CompWin *cw, int *x, int *y, int *w, int *h)
+{
+	double e;
+
+	if (!cw->sliding) {
+		*x = cw->x;
+		*y = cw->y;
+		*w = cw->w + 2 * cw->bw;
+		*h = cw->h + 2 * cw->bw;
+		return;
+	}
+	e = compease(cw->sprog);
+	*x = cw->sx + (int)((cw->dx - cw->sx) * e + (cw->dx > cw->sx ? 0.5 : -0.5));
+	*y = cw->sy + (int)((cw->dy - cw->sy) * e + (cw->dy > cw->sy ? 0.5 : -0.5));
+	*w = MAX(1, cw->sw + (int)((cw->dw - cw->sw) * e + (cw->dw > cw->sw ? 0.5 : -0.5)));
+	*h = MAX(1, cw->sh + (int)((cw->dh - cw->sh) * e + (cw->dh > cw->sh ? 0.5 : -0.5)));
+}
+
 static void
 compdirtywin(CompWin *cw)
 {
-	if (cw->viewable || !cw->id)
-		compdirtyrect(cw->x, cw->y, cw->w + 2 * cw->bw, cw->h + 2 * cw->bw);
+	int x, y, w, h;
+
+	if (cw->viewable || !cw->id) {
+		compdisp(cw, &x, &y, &w, &h);
+		compdirtyrect(x, y, w, h);
+	}
 }
 
 static void
@@ -184,11 +227,25 @@ compbind(CompWin *cw)
 		return 1;
 	if (!cw->id || !cw->viewable || cw->inputonly)
 		return 0;
+	Window r;
+	int i;
+	unsigned int pw, ph, u;
+
 	if (!(fmt = XRenderFindVisualFormat(dpy, cw->visual)))
 		return 0;
 	cw->pixmap = XCompositeNameWindowPixmap(dpy, cw->id);
+	/* the server may have resized the window already (its ConfigureNotify
+	 * not read yet): a slide scales by the size the pixmap really has */
+	if (XGetGeometry(dpy, cw->pixmap, &r, &i, &i, &pw, &ph, &u, &u)) {
+		cw->pw = pw;
+		cw->ph = ph;
+	} else {
+		cw->pw = cw->w + 2 * cw->bw;
+		cw->ph = cw->h + 2 * cw->bw;
+	}
 	pa.subwindow_mode = IncludeInferiors;
 	cw->picture = XRenderCreatePicture(dpy, cw->pixmap, fmt, CPSubwindowMode, &pa);
+	XRenderSetPictureFilter(dpy, cw->picture, FilterBilinear, NULL, 0);
 	return 1;
 }
 
@@ -262,6 +319,7 @@ compadd(Window w)
 	cw->viewable = wa.map_state == IsViewable;
 	cw->inputonly = wa.class == InputOnly;
 	cw->visual = wa.visual;
+	cw->depth = wa.depth;
 	cw->opacity = 1.0;
 	if (!cw->inputonly) {
 		fmt = XRenderFindVisualFormat(dpy, wa.visual);
@@ -596,7 +654,10 @@ compevent(XEvent *ev)
 	if (ev->type == compdamageev + XDamageNotify) {
 		XDamageNotifyEvent *de = (XDamageNotifyEvent *)ev;
 
-		if ((cw = compfind(de->drawable))) {
+		if ((cw = compfind(de->drawable)) && cw->sliding) {
+			XDamageSubtract(dpy, de->damage, None, None);
+			compdirtywin(cw); /* shown scaled elsewhere */
+		} else if (cw) {
 			XDamageSubtract(dpy, de->damage, None, compparts);
 			XFixesTranslateRegion(dpy, compparts, cw->x + cw->bw, cw->y + cw->bw);
 			XFixesUnionRegion(dpy, compdirty, compdirty, compparts);
@@ -707,22 +768,69 @@ compevent(XEvent *ev)
 	return 0;
 }
 
-/* A new frame: from transparent to opaque. */
-void
-compfadein(Window w)
+/* A copy of what cw shows now, fading out where it is: cw (viewable, bound)
+ * goes on by itself. */
+static void
+compghost(CompWin *cw)
 {
-	CompWin *cw;
+	CompWin *g;
+	XRenderPictFormat *fmt;
 
-	if (!compon || fadeduration <= 0 || !(cw = compadd(w)))
+	if (!(fmt = XRenderFindVisualFormat(dpy, cw->visual)))
 		return;
-	cw->from = cw->opacity = 0.0;
+	g = ecalloc(1, sizeof(CompWin));
+	*g = *cw;
+	g->id = None;
+	g->origin = cw->id;
+	g->damage = None;
+	g->prev = g->next = NULL;
+	g->pixmap = XCreatePixmap(dpy, root, cw->pw, cw->ph, cw->depth);
+	g->picture = XRenderCreatePicture(dpy, g->pixmap, fmt, 0, NULL);
+	XRenderSetPictureFilter(dpy, g->picture, FilterBilinear, NULL, 0);
+	XRenderComposite(dpy, PictOpSrc, cw->picture, None, g->picture,
+		0, 0, 0, 0, 0, 0, cw->pw, cw->ph);
+	if (cw->shape) {
+		g->shape = XFixesCreateRegion(dpy, NULL, 0);
+		XFixesCopyRegion(dpy, g->shape, cw->shape);
+	}
+	g->from = cw->opacity;
+	g->to = 0.0;
+	g->t0 = compnow();
+	g->fading = 1;
+	compinsert(g, cw);
+	compdirtywin(g);
+}
+
+/* w appears (mapped, or shown at a new place): from transparent to
+ * opaque. With resume, a ghost of w still fading out is taken back: w
+ * goes on from that ghost's opacity (a tag shown again right away). */
+void
+compfadein(Window w, int resume)
+{
+	CompWin *cw, *g;
+	double from = 0.0;
+
+	if (!compon || !(cw = compadd(w)))
+		return;
+	cw->fresh = 1; /* the layout that follows puts it in place */
+	if (fadeduration <= 0)
+		return;
+	for (g = compbottom; resume && g; g = g->next)
+		if (!g->id && g->origin == w && g->fading && g->to == 0.0) {
+			from = g->opacity;
+			compdirtywin(g);
+			compfree(g);
+			break;
+		}
+	cw->from = cw->opacity = from;
 	cw->to = 1.0;
 	cw->t0 = compnow();
 	cw->fading = 1;
 	compdirtywin(cw);
 }
 
-/* A frame about to be destroyed: keep its image and fade it out. */
+/* w is about to go away (unmapped or destroyed) or to move: leave a ghost
+ * of its current image fading out where it is. */
 void
 compfadeout(Window w)
 {
@@ -745,13 +853,46 @@ compfadeout(Window w)
 	compshape(cw);
 	if (!compbind(cw))
 		return;
-	cw->id = None; /* its DestroyNotify no longer finds it */
-	cw->damage = None; /* freed with the window */
-	cw->from = cw->opacity;
-	cw->to = 0.0;
-	cw->t0 = compnow();
-	cw->fading = 1;
+	compghost(cw);
 	compdirtywin(cw);
+}
+
+/* The layout moves or resizes w to the outer rectangle x, y, ow, oh: with
+ * animate, it slides there from where it is shown; else a slide stops. */
+void
+compslide(Window w, int x, int y, int ow, int oh, int animate)
+{
+	CompWin *cw;
+	int fx, fy, fw, fh;
+
+	if (!compon || !(cw = compfind(w)))
+		return;
+	if (!animate || slideduration <= 0 || !cw->viewable || cw->fresh) {
+		if (cw->sliding) {
+			compdirtywin(cw);
+			cw->sliding = 0;
+		}
+		return;
+	}
+	if (cw->sliding && cw->dx == x && cw->dy == y && cw->dw == ow && cw->dh == oh)
+		return; /* already on its way there */
+	compdisp(cw, &fx, &fy, &fw, &fh);
+	if (fx == x && fy == y && fw == ow && fh == oh) {
+		cw->sliding = 0;
+		return;
+	}
+	compdirtywin(cw);
+	cw->sx = fx;
+	cw->sy = fy;
+	cw->sw = fw;
+	cw->sh = fh;
+	cw->dx = x;
+	cw->dy = y;
+	cw->dw = ow;
+	cw->dh = oh;
+	cw->st0 = compnow();
+	cw->sprog = 0.0;
+	cw->sliding = 1;
 }
 
 /* Milliseconds until the next animation frame, -1 when nothing moves. */
@@ -765,7 +906,7 @@ comptimeout(void)
 	if (!compon)
 		return -1;
 	for (cw = compbottom; cw && !fading; cw = cw->next)
-		fading = cw->fading;
+		fading = cw->fading || cw->sliding;
 	if (!fading && !compdirtyset)
 		return -1;
 	/* waiting for the vblank: its PresentCompleteNotify wakes us up,
@@ -783,6 +924,16 @@ companimate(double now)
 
 	for (cw = compbottom; cw; cw = next) {
 		next = cw->next;
+		cw->fresh = 0; /* the pass that showed it is over */
+		if (cw->sliding) {
+			compdirtywin(cw);
+			t = (now - cw->st0) / slideduration;
+			if (t >= 1.0)
+				cw->sliding = 0;
+			else
+				cw->sprog = MAX(t, 0.0);
+			compdirtywin(cw);
+		}
 		if (!cw->fading)
 			continue;
 		t = (now - cw->t0) / fadeduration;
@@ -803,7 +954,7 @@ comppaint(void)
 	CompWin *cw;
 	XserverRegion clip = None;
 	XRenderColor a = { 0, 0, 0, 0 };
-	int op, b = -1;
+	int op, b = -1, dx, dy, dw, dh, scaled;
 	double now;
 
 	if (!compon)
@@ -840,13 +991,25 @@ comppaint(void)
 		XRenderFillRectangle(dpy, PictOpSrc, compbackpict, &compbgcolor,
 			0, 0, compw, comph);
 	for (cw = compbottom; cw; cw = cw->next) {
-		if ((!cw->viewable && cw->id) || cw->inputonly || cw->opacity <= 0.0
-		|| cw->x >= compw || cw->y >= comph
-		|| cw->x + cw->w + 2 * cw->bw <= 0 || cw->y + cw->h + 2 * cw->bw <= 0)
+		if ((!cw->viewable && cw->id) || cw->inputonly || cw->opacity <= 0.0)
+			continue;
+		compdisp(cw, &dx, &dy, &dw, &dh);
+		if (dx >= compw || dy >= comph || dx + dw <= 0 || dy + dh <= 0)
 			continue;
 		if (!compbind(cw))
 			continue;
-		if (cw->shape) {
+		/* sliding: the shape is where the window is, not where it is
+		 * shown (frames are not shaped) */
+		scaled = dw != cw->pw || dh != cw->ph;
+		if (scaled) {
+			XTransform xf = {{
+				{ XDoubleToFixed((double)cw->pw / dw), 0, 0 },
+				{ 0, XDoubleToFixed((double)cw->ph / dh), 0 },
+				{ 0, 0, XDoubleToFixed(1.0) } }};
+
+			XRenderSetPictureTransform(dpy, cw->picture, &xf);
+		}
+		if (cw->shape && !cw->sliding) {
 			if (!clip)
 				clip = XFixesCreateRegion(dpy, NULL, 0);
 			XFixesIntersectRegion(dpy, clip, compdirty, cw->shape);
@@ -859,8 +1022,16 @@ comppaint(void)
 		}
 		XRenderComposite(dpy, op, cw->picture,
 			cw->opacity < 1.0 ? compalphapict : None, compbackpict,
-			0, 0, 0, 0, cw->x, cw->y, cw->w + 2 * cw->bw, cw->h + 2 * cw->bw);
-		if (cw->shape)
+			0, 0, 0, 0, dx, dy, dw, dh);
+		if (scaled) {
+			XTransform id = {{
+				{ XDoubleToFixed(1.0), 0, 0 },
+				{ 0, XDoubleToFixed(1.0), 0 },
+				{ 0, 0, XDoubleToFixed(1.0) } }};
+
+			XRenderSetPictureTransform(dpy, cw->picture, &id);
+		}
+		if (cw->shape && !cw->sliding)
 			XFixesSetPictureClipRegion(dpy, compbackpict, 0, 0, compdirty);
 	}
 	if (clip)
@@ -931,7 +1102,8 @@ void compcleanup(void) {}
 int compwants(XEvent *ev) { (void)ev; return 0; }
 int compdragevent(XEvent *ev, int keep) { (void)ev; (void)keep; return 0; }
 int compevent(XEvent *ev) { (void)ev; return 0; }
-void compfadein(Window w) { (void)w; }
+void compfadein(Window w, int resume) { (void)w; (void)resume; }
+void compslide(Window w, int x, int y, int ow, int oh, int animate) { (void)w; (void)x; (void)y; (void)ow; (void)oh; (void)animate; }
 void compfadeout(Window w) { (void)w; }
 int comptimeout(void) { return -1; }
 void comppaint(void) {}
