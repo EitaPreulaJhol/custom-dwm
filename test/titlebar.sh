@@ -17,6 +17,7 @@ make -s clean all || exit 1
 cc -O2 -o /tmp/setbg test/setbg.c -lX11 || exit 1
 cc -O2 -o /tmp/ewmhwin test/ewmhwin.c -lX11 || exit 1
 cc -O2 -o /tmp/clientmsg test/clientmsg.c -lX11 || exit 1
+cc -O2 -o /tmp/inputshape test/inputshape.c -lX11 -lXext || exit 1
 
 export HOME=/tmp/titlehome
 rm -rf "$HOME"
@@ -91,6 +92,17 @@ strip() { # field
 	done
 }
 striph() { strip "Height:"; }
+stripw() { strip "Width:"; }
+stripwin() {
+	for w in $(xdotool search --name '^dwm-tabs$' 2>/dev/null); do
+		[ "$(info "$w" "Map State:")" = IsViewable ] && { echo "$w"; return; }
+	done
+}
+# bounding shape of the strip as "x width" of its one rectangle ("" if none)
+striptab() {
+	/tmp/inputshape "$(stripwin)" | awk '/^bounding/ {n = $2} /^rect/ {r = $2 " " $4}
+		END {if (n == 1) print r}'
+}
 stripy() { strip "Absolute upper-left Y:"; }
 noframe() { # client: frame and client have the same height
 	[ "$(info "$(parent "$1")" "Height:")" = "$(info "$1" "Height:")" ] && echo yes || echo no
@@ -128,8 +140,16 @@ check "tabbed: the strip is one line" "$TH" "$(striph)"
 check "tabbed: no per-window title" "0, 0, 0, 0" "$(prop "$A" _NET_FRAME_EXTENTS)"
 check "tabbed: the focused window right under the strip" \
 	"$(($(stripy) + TH))" "$(absy "$(parent "$D")")"
+# the strip is cut down to the focused window's tab, the last of 3
+SW=$(stripw)
+CW=$((SW / 3))
+check "tabbed: the strip is only the focused tab" "$((2 * CW)) $((SW - 2 * CW))" "$(striptab)"
+key super+Left
+check "tabbed: the tab follows the focus" "$CW $CW" "$(striptab)"
+key super+Right
 key super+s
 check "stacked with 3 windows: still one line" "$TH" "$(striph)"
+check "stacked: the whole strip" "0 $SW" "$(striptab)"
 key super+e
 check "split: no strip" 0 "$(nstrips)"
 # D and a new E in a tabbed container next to A and B

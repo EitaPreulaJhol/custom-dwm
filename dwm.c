@@ -216,6 +216,8 @@ struct Node {
 	int x, y, w, h;  /* area of the last layout */
 	Window deco;     /* title strip of a Stacked/Tabbed container */
 	int decomapped, decoh;
+	int decoclipped;       /* showtitlebar 0: strip cut down to decoclip */
+	XRectangle decoclip;
 	unsigned int decogen;
 };
 
@@ -381,6 +383,7 @@ static void togglefloating(const Arg *arg);
 static void togglesplit(const Arg *arg);
 /* i3 container tree */
 static void containerlayout(const Arg *arg);
+static void decoclip(Node *n, int k, Node *vis);
 static void drawdeco(Node *n);
 static Node *stripowner(Monitor *m);
 static void focusurgent(const Arg *arg);
@@ -3329,8 +3332,8 @@ outlinebox(Client *c, int *x, int *y, int *w, int *h, XRectangle *tab)
 		return 0;
 	*y = p->y;
 	*h = c->y + c->h - p->y;
-	/* showtitlebar 0: the strip is the window's own one-line title */
-	if (!showtitlebar || p->layout != Tabbed || p->w < 1)
+	/* showtitlebar 0: tabbed, the strip is cut down to this window's tab */
+	if (p->layout != Tabbed || p->w < 1)
 		return 0;
 	for (ch = p->first; ch; ch = ch->next)
 		if (ch->present) {
@@ -5318,6 +5321,37 @@ decocell(Node *n, int i, int k, int *x, int *y, int *w, int *h)
 	}
 }
 
+/* showtitlebar 0: a tabbed strip is only the focused window's tab, at its
+ * place among the tabs; the rest of the strip is cut away (the outline
+ * steps down around it). Every other strip is whole. */
+static void
+decoclip(Node *n, int k, Node *vis)
+{
+	XRectangle r = { 0, 0, 0, 0 };
+	Node *ch;
+	int i = 0, x, y, w, h, clip = !showtitlebar && n->layout == Tabbed && k > 1;
+
+	if (clip) {
+		for (ch = n->first; ch && ch != vis; ch = ch->next)
+			if (ch->present)
+				i++;
+		decocell(n, i, k, &x, &y, &w, &h);
+		r.x = x;
+		r.width = w;
+		r.height = h;
+	}
+	if (clip == n->decoclipped && (!clip || (r.x == n->decoclip.x
+	&& r.width == n->decoclip.width && r.height == n->decoclip.height)))
+		return;
+	if (clip)
+		XShapeCombineRectangles(dpy, n->deco, ShapeBounding, 0, 0, &r, 1,
+			ShapeSet, Unsorted);
+	else
+		XShapeCombineMask(dpy, n->deco, ShapeBounding, 0, 0, None, ShapeSet);
+	n->decoclipped = clip;
+	n->decoclip = r;
+}
+
 /* The title strip of a stacked/tabbed container: one cell per child with
  * a shown window (icon and title, or the container summary), the shown
  * child highlighted. */
@@ -5334,16 +5368,24 @@ drawdeco(Node *n)
 	if (!(k = nodecount(n, 1)))
 		return;
 	vis = nodeshown(n);
+	decoclip(n, k, vis);
 	for (i = 0, ch = n->first; ch; ch = ch->next) {
 		if (!ch->present)
 			continue;
 		if (!showtitlebar) {
-			/* one cell over the whole strip: the focused window */
-			if (ch != vis)
+			/* one cell: the focused window's, as its own tab when tabbed
+			 * (decoclip() cut the strip down to it) */
+			if (ch != vis) {
+				i++;
 				continue;
-			cx = cy = 0;
-			cw = n->w;
-			chh = n->decoh;
+			}
+			if (n->layout == Tabbed)
+				decocell(n, i, k, &cx, &cy, &cw, &chh);
+			else {
+				cx = cy = 0;
+				cw = n->w;
+				chh = n->decoh;
+			}
 		} else
 			decocell(n, i, k, &cx, &cy, &cw, &chh);
 		if (cw < 1 || chh < 1) {
@@ -5398,7 +5440,7 @@ decochild(Node *n, int x, int y)
 	Node *ch;
 	int k = nodecount(n, 1), i = 0, cx, cy, cw, chh;
 
-	if (!showtitlebar) /* one cell: the focused window's */
+	if (!showtitlebar) /* one cell (or tab): the focused window's */
 		return x >= 0 && x < n->w && y >= 0 && y < n->decoh ? nodeshown(n) : NULL;
 	for (ch = n->first; ch; ch = ch->next) {
 		if (!ch->present)
