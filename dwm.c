@@ -5482,26 +5482,29 @@ decocell(Node *n, int i, int k, int *x, int *y, int *w, int *h)
 	}
 }
 
-/* showtitlebar 0, tabbed: the chip that stands for an inactive tab, the
- * app's icon at the start of the tab's cell i of k; 0 when the cell is too
- * narrow for it. */
+/* showtitlebar 0, tabbed: the line that stands for an inactive tab, along
+ * the bottom of the tab's cell i of k, 2px above the focus outline (drawn
+ * over the strip's bottom) and 1px short of each side so that neighbouring
+ * tabs stay apart; 0 when the cell is too small for it. */
+#define TABLINEH 2
 static int
-tabchip(Node *n, int i, int k, XRectangle *r)
+tabline(Node *n, int i, int k, XRectangle *r)
 {
 	int x, y, w, h;
 
 	decocell(n, i, k, &x, &y, &w, &h);
-	if (w < ICONSIZE + 8 || h < 1)
+	y = h - TABLINEH - (int)outlinepx - 2;
+	if (w < 3 || y < 0)
 		return 0;
-	r->x = x + 4;
-	r->y = 0;
-	r->width = ICONSIZE + 4;
-	r->height = h;
+	r->x = x + 1;
+	r->y = y;
+	r->width = w - 2;
+	r->height = TABLINEH;
 	return 1;
 }
 
 /* showtitlebar 0: a tabbed strip is only the focused window's tab, at its
- * place among the tabs, plus a chip with the icon of every other tab; the
+ * place among the tabs, plus a thin line for every other tab; the
  * rest of the strip is cut away (the outline steps down around the focused
  * tab). Every other strip is whole. */
 static void
@@ -5521,7 +5524,7 @@ decoclip(Node *n, int k, Node *vis)
 				r[nr].x = x;
 				r[nr].width = w;
 				r[nr++].height = h;
-			} else if (tabchip(n, i, k, &r[nr]))
+			} else if (tabline(n, i, k, &r[nr]))
 				nr++;
 			i++;
 		}
@@ -5542,40 +5545,13 @@ decoclip(Node *n, int k, Node *vis)
 	n->ndecorects = nr;
 }
 
-/* Draw the chip r of the inactive tab ch (tabchip()): its window's icon,
- * dimmed, or the first letter of its class without one. */
+/* Draw the line r of the inactive tab ch (tabline()): grey, or in the
+ * urgent colour when a window in it is urgent. */
 static void
-drawtabchip(Node *n, Node *ch, XRectangle *r)
+drawtabline(Node *n, Node *ch, XRectangle *r)
 {
-	static uint32_t dim[ICONSIZE * ICONSIZE];
-	Node *l = nodefocusleaf(ch);
-	Client *c = l ? l->c : NULL;
-	int schemeidx = nodeurgent(ch) ? SchemeUrg : SchemeNorm, i;
-	char letter[8];
-
-	drw_setscheme(drw, scheme[schemeidx]);
-	drw_rect(drw, 0, 0, r->width, r->height, 1, 1);
-	if (c && c->icon) {
-		/* premultiplied ARGB: scaling every channel fades it */
-		for (i = 0; i < ICONSIZE * ICONSIZE; i++) {
-			uint32_t p = c->icon[i];
-			dim[i] = (((p >> 24) * 150 / 255) << 24)
-				| ((((p >> 16) & 0xff) * 150 / 255) << 16)
-				| ((((p >> 8) & 0xff) * 150 / 255) << 8)
-				| ((p & 0xff) * 150 / 255);
-		}
-		drw_icon(drw, 2, (r->height - ICONSIZE) / 2, dim,
-			&scheme[schemeidx][ColBg]);
-	} else if (c) {
-		const char *s = c->class[0] ? c->class : c->name;
-
-		snprintf(letter, sizeof letter, "%.1s", s);
-		letter[0] = toupper((unsigned char)letter[0]);
-		if (schemeidx == SchemeNorm)
-			drw_setscheme(drw, scheme[SchemeTagEmpty]);
-		drw_text(drw, 0, 0, r->width, r->height,
-			(r->width - textwidth(letter)) / 2, letter, 0);
-	}
+	drw_setscheme(drw, scheme[nodeurgent(ch) ? SchemeUrg : SchemeTagEmpty]);
+	drw_rect(drw, 0, 0, r->width, r->height, 1, 0);
 	XCopyArea(dpy, drw->drawable, n->deco, drw->gc, 0, 0, r->width,
 		r->height, r->x, r->y);
 }
@@ -5602,13 +5578,13 @@ drawdeco(Node *n)
 			continue;
 		if (!showtitlebar) {
 			/* one cell: the focused window's, as its own tab when tabbed
-			 * (decoclip() cut the strip down to it), and an icon chip
-			 * for each other tab */
+			 * (decoclip() cut the strip down to it), and a line for
+			 * each other tab */
 			if (ch != vis) {
 				XRectangle r;
 
-				if (n->layout == Tabbed && k > 1 && tabchip(n, i, k, &r))
-					drawtabchip(n, ch, &r);
+				if (n->layout == Tabbed && k > 1 && tabline(n, i, k, &r))
+					drawtabline(n, ch, &r);
 				i++;
 				continue;
 			}
@@ -5674,15 +5650,15 @@ decochild(Node *n, int x, int y)
 	int k = nodecount(n, 1), i = 0, cx, cy, cw, chh;
 
 	if (!showtitlebar) {
-		/* one cell (or tab): the focused window's, and the icon chips
-		 * of the other tabs */
+		/* one cell (or tab): the focused window's, and the lines of
+		 * the other tabs */
 		XRectangle r;
 
 		if (n->layout == Tabbed && k > 1)
 			for (ch = n->first; ch; ch = ch->next) {
 				if (!ch->present)
 					continue;
-				if (ch != nodeshown(n) && tabchip(n, i, k, &r)
+				if (ch != nodeshown(n) && tabline(n, i, k, &r)
 				&& x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
 					return ch;
 				i++;

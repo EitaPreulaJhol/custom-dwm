@@ -99,16 +99,19 @@ stripwin() {
 	done
 }
 # bounding shape of the strip as "x width" of its tab: the one rectangle
-# wider than an icon chip ("" if none or several)
-CHIPW=20
+# of the top band ("" if none or several). The inactive tabs' lines,
+# 2px tall above the focus outline, make a band of their own.
 striptab() {
-	/tmp/inputshape "$(stripwin)" | awk -v cw=$CHIPW '/^rect/ && $4 > cw {n++; r = $2 " " $4}
+	/tmp/inputshape "$(stripwin)" | awk '/^rect/ && $3 == 0 {n++; r = $2 " " $4}
 		END {if (n == 1) print r}'
 }
-# x of the inactive tabs' icon chips, in order
-stripchips() {
-	/tmp/inputshape "$(stripwin)" | awk -v cw=$CHIPW '/^rect/ && $4 == cw {printf "%s%s", s, $2; s = " "}
-		END {print ""}'
+# "x:width" of the inactive tabs' lines, in order
+striplines() {
+	/tmp/inputshape "$(stripwin)" | awk 'BEGIN {n = 0}
+		/^rect/ && $3 == 0 {tab = $2}
+		/^rect/ && $3 > 0 && $5 == 2 {x[n] = $2; w[n++] = $4}
+		END {for (i = 0; i < n; i++) if (x[i] != tab) {printf "%s%s:%s", s, x[i], w[i]; s = " "}
+			print ""}'
 }
 stripy() { strip "Absolute upper-left Y:"; }
 noframe() { # client: frame and client have the same height
@@ -151,23 +154,24 @@ check "tabbed: the focused window right under the strip" \
 SW=$(stripw)
 CW=$((SW / 3))
 check "tabbed: the strip is only the focused tab" "$((2 * CW)) $((SW - 2 * CW))" "$(striptab)"
-check "tabbed: an icon chip at the start of each other tab" "4 $((CW + 4))" "$(stripchips)"
+check "tabbed: a line across each other tab" "1:$((CW - 2)) $((CW + 1)):$((CW - 2))" "$(striplines)"
 key super+Left
 check "tabbed: the tab follows the focus" "$CW $CW" "$(striptab)"
-check "tabbed: the chips follow the focus" "4 $((2 * CW + 4))" "$(stripchips)"
-# a click on a chip focuses that tab's window
+check "tabbed: the lines follow the focus" "1:$((CW - 2)) $((2 * CW + 1)):$((SW - 2 * CW - 2))" "$(striplines)"
+# a click on a line focuses that tab's window
 SX=$(strip "Absolute upper-left X:")
-xdotool mousemove --sync $((SX + 10)) $(($(stripy) + 9)) click 1
+# the line: 2px, 2px above the 2px outline at the bottom of the strip
+xdotool mousemove --sync $((SX + 10)) $(($(stripy) + TH - 5)) click 1
 sleep 0.3
 xdotool mousemove 683 600
-check "click on the first chip: its tab focused" "0 $CW" "$(striptab)"
-check "click on the first chip: chips of the others" "$((CW + 4)) $((2 * CW + 4))" "$(stripchips)"
+check "click on the first line: its tab focused" "0 $CW" "$(striptab)"
+check "click on the first line: lines of the others" "$((CW + 1)):$((CW - 2)) $((2 * CW + 1)):$((SW - 2 * CW - 2))" "$(striplines)"
 key super+Right
 key super+Right
 key super+s
 check "stacked with 3 windows: still one line" "$TH" "$(striph)"
 check "stacked: the whole strip" "0 $SW" "$(striptab)"
-check "stacked: no chips" "" "$(stripchips)"
+check "stacked: no lines" "" "$(striplines)"
 key super+e
 check "split: no strip" 0 "$(nstrips)"
 # D and a new E in a tabbed container next to A and B
