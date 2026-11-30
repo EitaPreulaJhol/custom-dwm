@@ -1,7 +1,8 @@
 #!/bin/sh
 # showtitlebar = 0: no per-window title bar on tiled or floating windows
-# (frame extents, client at the frame's top, no title window mapped), while
-# stacked/tabbed containers keep their title strip. Builds a copy of the
+# (frame extents, client at the frame's top, no title window mapped); only
+# the stacked/tabbed container holding the focus shows a strip, one line
+# with the focused window's title, also across task switches. Builds a copy of the
 # sources with the option off, so the checkout is left as is.
 # Exits non-zero on failure.
 set -u
@@ -74,12 +75,23 @@ titles() { # client
 	done
 	echo $n
 }
-tabstrip() {
+absy() { info "$1" "Absolute upper-left Y:"; }
+TH=18
+# mapped title strips, and the geometry of the (first) mapped one
+nstrips() {
+	n=0
 	for w in $(xdotool search --name '^dwm-tabs$' 2>/dev/null); do
-		[ "$(info "$w" "Map State:")" = IsViewable ] && { echo yes; return; }
+		[ "$(info "$w" "Map State:")" = IsViewable ] && n=$((n + 1))
 	done
-	echo no
+	echo $n
 }
+strip() { # field
+	for w in $(xdotool search --name '^dwm-tabs$' 2>/dev/null); do
+		[ "$(info "$w" "Map State:")" = IsViewable ] && { info "$w" "$1"; return; }
+	done
+}
+striph() { strip "Height:"; }
+stripy() { strip "Absolute upper-left Y:"; }
 noframe() { # client: frame and client have the same height
 	[ "$(info "$(parent "$1")" "Height:")" = "$(info "$1" "Height:")" ] && echo yes || echo no
 }
@@ -108,12 +120,44 @@ key super+space
 check "toggled back to floating: no title" "0, 0, 0, 0" "$(prop "$D" _NET_FRAME_EXTENTS)"
 key super+space
 
-# 4. tabbed containers keep their title strip
+# 4. stacked/tabbed: one strip of one line (the focused window's title),
+#    only on the innermost container holding the focus
 key super+w
-check "tabbed: title strip shown" yes "$(tabstrip)"
+check "tabbed: one strip" 1 "$(nstrips)"
+check "tabbed: the strip is one line" "$TH" "$(striph)"
 check "tabbed: no per-window title" "0, 0, 0, 0" "$(prop "$A" _NET_FRAME_EXTENTS)"
+check "tabbed: the focused window right under the strip" \
+	"$(($(stripy) + TH))" "$(absy "$(parent "$D")")"
+key super+s
+check "stacked with 3 windows: still one line" "$TH" "$(striph)"
 key super+e
-check "splith: no strip" no "$(tabstrip)"
+check "split: no strip" 0 "$(nstrips)"
+# D and a new E in a tabbed container next to A and B
+key super+v
+E=$(spawn we ClassE)
+key super+w
+check "nested tabbed, focused: one strip" 1 "$(nstrips)"
+TOPB=$(absy "$(parent "$B")")
+key super+Left
+check "to the other tab: still one strip" 1 "$(nstrips)"
+key super+Left
+check "focus out of the container: no strip" 0 "$(nstrips)"
+check "focus out: the container's window gets the strip's height back" \
+	"$TOPB" "$(absy "$(parent "$D")")"
+key super+Right
+check "focus back in: strip again" 1 "$(nstrips)"
+check "focus back in: window under the strip" "$(($(stripy) + TH))" "$(absy "$(parent "$D")")"
+# another task, without tabbed containers, and back
+key super+n
+key Escape
+check "new task: no strip" 0 "$(nstrips)"
+F=$(spawn wf ClassF)
+check "new task with a window: no strip" 0 "$(nstrips)"
+key ctrl+super+1
+check "back in the first task: strip again" 1 "$(nstrips)"
+key ctrl+super+2
+check "second task again: no strip" 0 "$(nstrips)"
+key ctrl+super+1
 
 # 5. _NET_REQUEST_FRAME_EXTENTS before mapping: no title in the estimate
 ROOT=$(xwininfo -root | awk '/Window id:/ {print $4}')

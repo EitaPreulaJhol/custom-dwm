@@ -18,8 +18,9 @@ overlay. Windows that draw their own decorations (no decorations in
 .BR _MOTIF_WM_HINTS )
 get no title bar, and none does with
 .B showtitlebar
-set to 0 in config.h (the title strips of stacked and tabbed containers
-stay). Windows with
+set to 0 in config.h; a stacked or tabbed container then shows its strip
+only while it holds the focused window, as one line with that window's
+icon and title. Windows with
 a 32-bit (ARGB) visual get a frame of the same depth, so their transparency
 works with a compositor.
 .P

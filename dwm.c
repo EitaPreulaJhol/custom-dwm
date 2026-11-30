@@ -228,6 +228,7 @@ typedef struct {
 
 struct Monitor {
 	Node **trees;          /* container tree per task x tag (PT()) */
+	Node *stripnode;       /* showtitlebar 0: the one container showing a strip */
 	unsigned int decogen;  /* layout pass, to unmap strips not shown */
 	int num;
 	int by;               /* bar geometry */
@@ -381,6 +382,7 @@ static void togglesplit(const Arg *arg);
 /* i3 container tree */
 static void containerlayout(const Arg *arg);
 static void drawdeco(Node *n);
+static Node *stripowner(Monitor *m);
 static void focusurgent(const Arg *arg);
 static Node *leafof(Node *n, Client *c);
 static Node *nodenew(int leaf);
@@ -878,6 +880,7 @@ arrangemon(Monitor *m)
 	if (cleaningup)
 		return;
 	m->decogen++;
+	m->stripnode = stripowner(m);
 	treelayout(m, TREE(m), m->wx + gappo, m->wy + gappo,
 		m->ww - 2 * gappo, m->wh - 2 * gappo);
 	for (i = 0; i < ntasks * NTAGS; i++)
@@ -1863,6 +1866,12 @@ drawclienttitles(Client *c)
 
 	if (!c->mon)
 		return;
+	if (!showtitlebar) {
+		/* only the focused window has a title, in its container's strip */
+		if (c == selmon->sel && c->mon->stripnode)
+			drawdeco(c->mon->stripnode);
+		return;
+	}
 	if (!c->isfloating && c->intab && (l = leafof(TREE(c->mon), c))
 	&& l->parent)
 		drawdeco(l->parent);
@@ -2137,6 +2146,8 @@ expose(XEvent *e)
 void
 focus(Client *c)
 {
+	Monitor *m;
+
 	if (!c || !ISVISIBLE(c))
 		for (c = selmon->stack; c && !ISVISIBLE(c); c = c->snext);
 	if (selmon->sel && selmon->sel != c)
@@ -2169,6 +2180,15 @@ focus(Client *c)
 	drawbars();
 	if (c)
 		drawtitle(c, 1);
+	/* showtitlebar 0: the strip follows the focus between containers and
+	 * monitors, and shows the focused window's title */
+	if (!showtitlebar) {
+		for (m = mons; m; m = m->next)
+			if (stripowner(m) != m->stripnode)
+				arrange(m);
+		if (selmon->stripnode)
+			drawdeco(selmon->stripnode);
+	}
 	outlineupdate();
 	savestate();
 }
@@ -3118,7 +3138,8 @@ outlinebox(Client *c, int *x, int *y, int *w, int *h, XRectangle *tab)
 		return 0;
 	*y = p->y;
 	*h = c->y + c->h - p->y;
-	if (p->layout != Tabbed || p->w < 1)
+	/* showtitlebar 0: the strip is the window's own one-line title */
+	if (!showtitlebar || p->layout != Tabbed || p->w < 1)
 		return 0;
 	for (ch = p->first; ch; ch = ch->next)
 		if (ch->present) {
@@ -4596,6 +4617,7 @@ void
 nodefree(Node *n)
 {
 	Node *ch, *next;
+	Monitor *m;
 
 	if (!n)
 		return;
@@ -4605,6 +4627,9 @@ nodefree(Node *n)
 	}
 	if (n->deco)
 		XDestroyWindow(dpy, n->deco);
+	for (m = mons; m; m = m->next)
+		if (m->stripnode == n)
+			m->stripnode = NULL;
 	free(n);
 }
 
@@ -4981,10 +5006,32 @@ treelayout(Monitor *m, Node *n, int x, int y, int w, int h)
 		return;
 	}
 	k = nodecount(n, 1);
-	sh = titleheight * (n->layout == Stacked ? k : 1);
+	if (!showtitlebar)
+		/* one line with the focused window, in its container only */
+		sh = n == m->stripnode ? titleheight : 0;
+	else
+		sh = titleheight * (n->layout == Stacked ? k : 1);
 	sh = MIN(sh, h - 1);
 	decoshow(m, n, x, y, w, sh);
 	treelayout(m, nodeshown(n), x, y + sh, w, h - sh);
+}
+
+/* showtitlebar 0: the stacked/tabbed container whose strip is shown on m,
+ * the innermost one holding the focused window (none when m does not have
+ * the focus or that window is not tiled). */
+static Node *
+stripowner(Monitor *m)
+{
+	Client *c = m->sel;
+	Node *p;
+
+	if (showtitlebar || m != selmon || !c || c->isfloating || c->isfullscreen
+	|| !ISVISIBLE(c))
+		return NULL;
+	for (p = leafof(TREE(m), c); p && (p = p->parent); )
+		if (p->layout == Stacked || p->layout == Tabbed)
+			return p;
+	return NULL;
 }
 
 /* Map (creating it if needed) and draw the title strip of n. */
@@ -4993,10 +5040,10 @@ decoshow(Monitor *m, Node *n, int x, int y, int w, int h)
 {
 	XSetWindowAttributes wa;
 
-	n->decogen = m->decogen;
 	n->decoh = h;
 	if (h < 1)
-		return;
+		return; /* not shown: arrangemon() unmaps it */
+	n->decogen = m->decogen;
 	if (!n->deco) {
 		wa.override_redirect = True;
 		wa.background_pixel = scheme[SchemeNorm][ColBg].pixel;
@@ -5099,23 +5146,37 @@ drawdeco(Node *n)
 	for (i = 0, ch = n->first; ch; ch = ch->next) {
 		if (!ch->present)
 			continue;
-		decocell(n, i, k, &cx, &cy, &cw, &chh);
+		if (!showtitlebar) {
+			/* one cell over the whole strip: the focused window */
+			if (ch != vis)
+				continue;
+			cx = cy = 0;
+			cw = n->w;
+			chh = n->decoh;
+		} else
+			decocell(n, i, k, &cx, &cy, &cw, &chh);
 		if (cw < 1 || chh < 1) {
 			i++;
 			continue;
 		}
-		c = ch->leaf ? ch->c : NULL;
-		schemeidx = nodeurgent(ch) ? SchemeUrg : ch == vis ? SchemeSel : SchemeNorm;
+		c = !showtitlebar ? selmon->sel : ch->leaf ? ch->c : NULL;
+		schemeidx = !showtitlebar ? SchemeSel /* the focused window */
+			: nodeurgent(ch) ? SchemeUrg : ch == vis ? SchemeSel : SchemeNorm;
 		drw_setscheme(drw, scheme[schemeidx]);
 		drw_rect(drw, 0, 0, cw, chh, 1, 1);
-		if (n->layout == Tabbed && i > 0) {
+		if (!showtitlebar)
+			; /* one cell, no separator */
+		else if (n->layout == Tabbed && i > 0) {
 			drw_setscheme(drw, scheme[SchemeSeparator]);
 			drw_rect(drw, 0, 0, 1, chh, 1, 0);
 		} else if (n->layout == Stacked && i > 0) {
 			drw_setscheme(drw, scheme[SchemeSeparator]);
 			drw_rect(drw, 0, 0, cw, 1, 1, 0);
 		}
-		nodelabel(ch, label, sizeof label);
+		if (!showtitlebar)
+			snprintf(label, sizeof label, "%s", c ? c->name : "");
+		else
+			nodelabel(ch, label, sizeof label);
 		truncatechars(label, raw, sizeof raw, 64);
 		narrow = !c || !c->icon || cw < 6 + ICONSIZE + icongap + 2 + 6;
 		textx = narrow ? 6 : 6 + ICONSIZE + icongap;
@@ -5146,6 +5207,8 @@ decochild(Node *n, int x, int y)
 	Node *ch;
 	int k = nodecount(n, 1), i = 0, cx, cy, cw, chh;
 
+	if (!showtitlebar) /* one cell: the focused window's */
+		return x >= 0 && x < n->w && y >= 0 && y < n->decoh ? nodeshown(n) : NULL;
 	for (ch = n->first; ch; ch = ch->next) {
 		if (!ch->present)
 			continue;
