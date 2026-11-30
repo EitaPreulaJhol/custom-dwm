@@ -35,6 +35,16 @@
  * it is presented again; PresentIdleNotify says when the server is done
  * reading it.
  *
+ * A window that covers the whole screen on its own (fullscreen, opaque,
+ * nothing above it, nothing animating) is left to the server for as long
+ * as that lasts (unredirfullscreen): redirection is turned off and the
+ * overlay unmapped, so a game or a video goes to the screen without the
+ * extra copy and the frame of latency.
+ *
+ * A window keeps its last image after it is unmapped (the named pixmap
+ * outlives the mapping): the overview and the window switcher draw it
+ * scaled (compthumb()) for windows on other tags and tasks.
+ *
  * Without the extensions, or with another compositor running, compon
  * stays 0 and dwm draws as before. */
 
@@ -47,6 +57,7 @@
 
 #define COMPBUFS     3
 #define COMPSTALL    0.1 /* s without PresentCompleteNotify: present anyway */
+#define COMPUNREDIR  0.2 /* s a window covers the screen before it bypasses us */
 
 typedef struct CompWin CompWin;
 struct CompWin {
@@ -59,6 +70,9 @@ struct CompWin {
 	Pixmap pixmap;       /* the window's contents (named on demand) */
 	Picture picture;
 	int pw, ph;          /* size of pixmap */
+	Pixmap lastpix;      /* while unmapped: its image when it was mapped */
+	Picture lastpict;
+	int lpw, lph;
 	XserverRegion shape; /* bounding shape in root coordinates, or None */
 	double opacity, from, to, t0;
 	int fading;
@@ -83,6 +97,12 @@ static Atom comprootatoms[2];
 static Atom compcmatom;
 static XRenderColor compbgcolor;
 static int compinflight; /* a presented frame is not on screen yet */
+static int compunredir;  /* a fullscreen window bypasses the compositor */
+static double compcover; /* since when one could, 0: none can */
+static Window compthumbdst; /* the window compthumbpict draws into */
+static Picture compthumbpict;
+
+static void compredirect(int on);
 static double compsent;  /* when it was presented */
 #ifdef PRESENT
 static int compvsyncon;  /* frames go out with XPresentPixmap */
@@ -206,6 +226,17 @@ compdirtywin(CompWin *cw)
 }
 
 static void
+complastfree(CompWin *cw)
+{
+	if (cw->lastpict)
+		XRenderFreePicture(dpy, cw->lastpict);
+	if (cw->lastpix)
+		XFreePixmap(dpy, cw->lastpix);
+	cw->lastpict = None;
+	cw->lastpix = None;
+}
+
+static void
 compunbind(CompWin *cw)
 {
 	if (cw->picture)
@@ -246,6 +277,7 @@ compbind(CompWin *cw)
 	pa.subwindow_mode = IncludeInferiors;
 	cw->picture = XRenderCreatePicture(dpy, cw->pixmap, fmt, CPSubwindowMode, &pa);
 	XRenderSetPictureFilter(dpy, cw->picture, FilterBilinear, NULL, 0);
+	complastfree(cw); /* the live image replaces it */
 	return 1;
 }
 
@@ -338,6 +370,7 @@ compfree(CompWin *cw)
 {
 	compunlink(cw);
 	compunbind(cw);
+	complastfree(cw);
 	if (cw->shape)
 		XFixesDestroyRegion(dpy, cw->shape);
 	free(cw);
@@ -534,6 +567,10 @@ compcleanup(void)
 			XDamageDestroy(dpy, compbottom->damage);
 		compfree(compbottom);
 	}
+	if (compthumbpict)
+		XRenderFreePicture(dpy, compthumbpict);
+	compthumbpict = None;
+	compthumbdst = None;
 	XFixesDestroyRegion(dpy, compdirty);
 	XFixesDestroyRegion(dpy, compparts);
 	if (comprootpict)
@@ -654,6 +691,8 @@ compevent(XEvent *ev)
 	if (ev->type == compdamageev + XDamageNotify) {
 		XDamageNotifyEvent *de = (XDamageNotifyEvent *)ev;
 
+		if (thumbsource(de->drawable))
+			thumbsdirty = 1;
 		if ((cw = compfind(de->drawable)) && cw->sliding) {
 			XDamageSubtract(dpy, de->damage, None, None);
 			compdirtywin(cw); /* shown scaled elsewhere */
@@ -705,7 +744,16 @@ compevent(XEvent *ev)
 		if (ev->xunmap.event == root && (cw = compfind(ev->xunmap.window))) {
 			compdirtywin(cw);
 			cw->viewable = 0;
-			compunbind(cw);
+			/* keep the image for the thumbnails */
+			if (cw->picture) {
+				complastfree(cw);
+				cw->lastpix = cw->pixmap;
+				cw->lastpict = cw->picture;
+				cw->lpw = cw->pw;
+				cw->lph = cw->ph;
+				cw->pixmap = None;
+				cw->picture = None;
+			}
 		}
 		break;
 	case ConfigureNotify: {
@@ -808,10 +856,24 @@ void
 compfadein(Window w, int resume)
 {
 	CompWin *cw, *g;
+	XWindowAttributes wa;
 	double from = 0.0;
 
 	if (!compon || !(cw = compadd(w)))
 		return;
+	/* just mapped: its MapNotify may wait in the queue for long (a
+	 * switcher or drag loop only takes the events it handles) */
+	if (!cw->viewable && XGetWindowAttributes(dpy, w, &wa)
+	&& wa.map_state == IsViewable) {
+		compunbind(cw);
+		cw->x = wa.x;
+		cw->y = wa.y;
+		cw->w = wa.width;
+		cw->h = wa.height;
+		cw->bw = wa.border_width;
+		cw->viewable = 1;
+		compshape(cw);
+	}
 	cw->fresh = 1; /* the layout that follows puts it in place */
 	if (fadeduration <= 0)
 		return;
@@ -839,6 +901,10 @@ compfadeout(Window w)
 
 	if (!compon || fadeduration <= 0 || !(cw = compfind(w)))
 		return;
+	/* a fullscreen window had the screen to itself: take it back, the
+	 * server copies the windows' contents into their pixmaps again */
+	if (compunredir)
+		compredirect(1);
 	/* events not read yet may have moved or resized it */
 	if (!XGetWindowAttributes(dpy, w, &wa) || wa.map_state != IsViewable)
 		return;
@@ -907,8 +973,12 @@ comptimeout(void)
 		return -1;
 	for (cw = compbottom; cw && !fading; cw = cw->next)
 		fading = cw->fading || cw->sliding;
-	if (!fading && !compdirtyset)
+	if (!fading && !compdirtyset) {
+		/* a window covering the screen bypasses us after a moment */
+		if (compcover > 0 && !compunredir)
+			return MAX(1, (int)((compcover + COMPUNREDIR - compnow()) * 1000) + 1);
 		return -1;
+	}
 	/* waiting for the vblank: its PresentCompleteNotify wakes us up,
 	 * the timeout only covers one that never comes (monitor off) */
 	if (compinflight)
@@ -948,6 +1018,86 @@ companimate(double now)
 	}
 }
 
+/* The window that covers the whole screen on its own, if one does: the
+ * topmost one shown, opaque, unshaped and not animating, with nothing
+ * fading or sliding anywhere. */
+static CompWin *
+compcoverwin(void)
+{
+	CompWin *cw;
+
+	for (cw = compbottom; cw; cw = cw->next)
+		if (cw->fading || cw->sliding || !cw->id)
+			return NULL;
+	for (cw = comptop; cw; cw = cw->prev)
+		if (cw->viewable && !cw->inputonly)
+			break;
+	if (!cw || cw->argb || cw->shape || cw->opacity < 1.0
+	|| cw->x > 0 || cw->y > 0
+	|| cw->x + cw->w + 2 * cw->bw < compw || cw->y + cw->h + 2 * cw->bw < comph)
+		return NULL;
+	return cw;
+}
+
+static void
+compredirect(int on)
+{
+	CompWin *cw;
+
+	if (on == !compunredir)
+		return;
+	if (!on) {
+		XCompositeUnredirectSubwindows(dpy, root, CompositeRedirectManual);
+		XUnmapWindow(dpy, compoverlay);
+		/* the pixmaps are no longer the windows' contents */
+		for (cw = compbottom; cw; cw = cw->next)
+			if (cw->id)
+				compunbind(cw);
+		compunredir = 1;
+		return;
+	}
+	XCompositeRedirectSubwindows(dpy, root, CompositeRedirectManual);
+	XMapWindow(dpy, compoverlay);
+	compunredir = 0;
+	compcover = 0;
+	thumbsdirty = 1; /* images can be read again */
+#ifdef PRESENT
+	{
+		XRectangle r = { 0, 0, compw, comph };
+		int i;
+
+		for (i = 0; compvsyncon && i < COMPBUFS; i++) {
+			XFixesSetRegion(dpy, compbufs[i].stale, &r, 1);
+			compbufs[i].busy = 0;
+		}
+		compinflight = 0;
+	}
+#endif /* PRESENT */
+	compdirtyall();
+}
+
+/* Leave a window that covers the screen to the server (after it did for
+ * COMPUNREDIR), take the screen back as soon as it does not. */
+static int
+compbypass(double now)
+{
+	if (!unredirfullscreen)
+		return 0;
+	if (!compcoverwin()) {
+		compcover = 0;
+		compredirect(1);
+		return 0;
+	}
+	if (compunredir)
+		return 1;
+	if (compcover <= 0)
+		compcover = now;
+	if (now - compcover < COMPUNREDIR)
+		return 0;
+	compredirect(0);
+	return 1;
+}
+
 void
 comppaint(void)
 {
@@ -962,6 +1112,12 @@ comppaint(void)
 	(void)b;
 	now = compnow();
 	companimate(now);
+	if (compbypass(now)) {
+		/* nothing of ours is on screen */
+		XFixesSetRegion(dpy, compdirty, NULL, 0);
+		compdirtyset = 0;
+		return;
+	}
 	if (!compdirtyset)
 		return;
 #ifdef PRESENT
@@ -1070,6 +1226,108 @@ comppaint(void)
 	XFlush(dpy);
 }
 
+static Picture
+compthumbtarget(Window dst)
+{
+	XWindowAttributes wa;
+	XRenderPictFormat *fmt;
+
+	if (dst == compthumbdst && compthumbpict)
+		return compthumbpict;
+	if (compthumbpict)
+		XRenderFreePicture(dpy, compthumbpict);
+	compthumbpict = None;
+	compthumbdst = None;
+	if (!XGetWindowAttributes(dpy, dst, &wa)
+	|| !(fmt = XRenderFindVisualFormat(dpy, wa.visual)))
+		return None;
+	compthumbpict = XRenderCreatePicture(dpy, dst, fmt, 0, NULL);
+	compthumbdst = dst;
+	return compthumbpict;
+}
+
+static void
+compscaled(Picture src, int sw, int sh, int op, Picture dst, int x, int y, int w, int h)
+{
+	XTransform xf = {{
+		{ XDoubleToFixed((double)sw / w), 0, 0 },
+		{ 0, XDoubleToFixed((double)sh / h), 0 },
+		{ 0, 0, XDoubleToFixed(1.0) } }};
+	XTransform id = {{
+		{ XDoubleToFixed(1.0), 0, 0 },
+		{ 0, XDoubleToFixed(1.0), 0 },
+		{ 0, 0, XDoubleToFixed(1.0) } }};
+
+	if (w < 1 || h < 1 || sw < 1 || sh < 1)
+		return;
+	XRenderSetPictureTransform(dpy, src, &xf);
+	XRenderComposite(dpy, op, src, None, dst, 0, 0, 0, 0, x, y, w, h);
+	XRenderSetPictureTransform(dpy, src, &id);
+}
+
+/* Draw window w's image (live, or the last one it showed) into dst,
+ * scaled to x, y, tw, th. 0: there is none (never shown since dwm
+ * started, or no compositor). */
+int
+compthumb(Window dst, Window w, int x, int y, int tw, int th)
+{
+	CompWin *cw;
+	Picture d;
+
+	if (!compon || compunredir || !(cw = compfind(w)) || !(d = compthumbtarget(dst)))
+		return 0;
+	if (cw->viewable && compbind(cw))
+		compscaled(cw->picture, cw->pw, cw->ph, cw->argb ? PictOpOver : PictOpSrc,
+			d, x, y, tw, th);
+	else if (cw->lastpict)
+		compscaled(cw->lastpict, cw->lpw, cw->lph, cw->argb ? PictOpOver : PictOpSrc,
+			d, x, y, tw, th);
+	else
+		return 0;
+	return 1;
+}
+
+/* Keep what compthumb() draws into dst inside x, y, w, h (w 0: no limit). */
+void
+compthumbclip(Window dst, int x, int y, int w, int h)
+{
+	Picture d;
+	XRectangle r = { x, y, w, h };
+
+	if (!compon || !(d = compthumbtarget(dst)))
+		return;
+	if (w > 0 && h > 0)
+		XRenderSetPictureClipRectangles(dpy, d, 0, 0, &r, 1);
+	else
+		XFixesSetPictureClipRegion(dpy, d, 0, 0, None);
+}
+
+/* The desktop (wallpaper or compbg) of the screen area sx, sy, sw, sh,
+ * scaled into dst at x, y, w, h. */
+void
+compthumbdesk(Window dst, int sx, int sy, int sw, int sh, int x, int y, int w, int h)
+{
+	Picture d;
+	XTransform xf = {{
+		{ XDoubleToFixed((double)sw / MAX(1, w)), 0, XDoubleToFixed(sx) },
+		{ 0, XDoubleToFixed((double)sh / MAX(1, h)), XDoubleToFixed(sy) },
+		{ 0, 0, XDoubleToFixed(1.0) } }};
+	XTransform id = {{
+		{ XDoubleToFixed(1.0), 0, 0 },
+		{ 0, XDoubleToFixed(1.0), 0 },
+		{ 0, 0, XDoubleToFixed(1.0) } }};
+
+	if (!compon || !(d = compthumbtarget(dst)))
+		return;
+	if (!comprootpict) {
+		XRenderFillRectangle(dpy, PictOpSrc, d, &compbgcolor, x, y, w, h);
+		return;
+	}
+	XRenderSetPictureTransform(dpy, comprootpict, &xf);
+	XRenderComposite(dpy, PictOpSrc, comprootpict, None, d, 0, 0, 0, 0, x, y, w, h);
+	XRenderSetPictureTransform(dpy, comprootpict, &id);
+}
+
 /* XIfEvent() for the mouse drag loops: while no event the drag wants is
  * queued, show what changed and keep fades going. */
 void
@@ -1105,6 +1363,9 @@ int compevent(XEvent *ev) { (void)ev; return 0; }
 void compfadein(Window w, int resume) { (void)w; (void)resume; }
 void compslide(Window w, int x, int y, int ow, int oh, int animate) { (void)w; (void)x; (void)y; (void)ow; (void)oh; (void)animate; }
 void compfadeout(Window w) { (void)w; }
+void compthumbclip(Window dst, int x, int y, int w, int h) { (void)dst; (void)x; (void)y; (void)w; (void)h; }
+int compthumb(Window dst, Window w, int x, int y, int tw, int th) { (void)dst; (void)w; (void)x; (void)y; (void)tw; (void)th; return 0; }
+void compthumbdesk(Window dst, int sx, int sy, int sw, int sh, int x, int y, int w, int h) { (void)dst; (void)sx; (void)sy; (void)sw; (void)sh; (void)x; (void)y; (void)w; (void)h; }
 int comptimeout(void) { return -1; }
 void comppaint(void) {}
 void compifevent(XEvent *ev, Bool (*pred)(Display *, XEvent *, XPointer)) { XIfEvent(dpy, ev, pred, NULL); }

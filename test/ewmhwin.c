@@ -3,8 +3,12 @@
  *   -motif     _MOTIF_WM_HINTS without decorations (client-side ones)
  *   -argb      32-bit ARGB visual (half transparent red)
  *   -type T    _NET_WM_WINDOW_TYPE_T (UTILITY, SPLASH, ...)
+ *   -pid       _NET_WM_PID (its command line is what a saved layout runs)
+ *   -color RRGGBB  background instead of 3366cc
  * The window title is NAME; it runs until killed or closed by the WM. */
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -20,7 +24,8 @@ main(int argc, char *argv[])
 	XClassHint ch;
 	XEvent ev;
 	Atom wmdelete;
-	int i, motif = 0, argb = 0, depth;
+	int i, motif = 0, argb = 0, pid = 0, depth;
+	unsigned long color = 0x3366cc;
 	const char *type = NULL;
 	Visual *visual;
 	unsigned long mask = CWBackPixel | CWBorderPixel | CWEventMask;
@@ -34,11 +39,15 @@ main(int argc, char *argv[])
 			argb = 1;
 		else if (!strcmp(argv[i], "-type") && i + 1 < argc)
 			type = argv[++i];
+		else if (!strcmp(argv[i], "-pid"))
+			pid = 1;
+		else if (!strcmp(argv[i], "-color") && i + 1 < argc)
+			color = strtoul(argv[++i], NULL, 16);
 	}
 	root = DefaultRootWindow(dpy);
 	depth = DefaultDepth(dpy, DefaultScreen(dpy));
 	visual = DefaultVisual(dpy, DefaultScreen(dpy));
-	swa.background_pixel = 0x3366cc;
+	swa.background_pixel = color;
 	if (argb && XMatchVisualInfo(dpy, DefaultScreen(dpy), 32, TrueColor, &vi)) {
 		depth = 32;
 		visual = vi.visual;
@@ -68,6 +77,11 @@ main(int argc, char *argv[])
 		t = XInternAtom(dpy, name, False);
 		XChangeProperty(dpy, w, XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False),
 			XA_ATOM, 32, PropModeReplace, (unsigned char *)&t, 1);
+	}
+	if (pid) {
+		long p = (long)getpid();
+		XChangeProperty(dpy, w, XInternAtom(dpy, "_NET_WM_PID", False), XA_CARDINAL,
+			32, PropModeReplace, (unsigned char *)&p, 1);
 	}
 	XMapWindow(dpy, w);
 	for (;;) {

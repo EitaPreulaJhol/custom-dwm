@@ -31,6 +31,10 @@ typedef struct {
 	size_t len, cap;
 } Str;
 
+/* layouts.c */
+static void layoutsjson(Str *b);
+static void rulesjson(Str *b);
+
 static int ipcfd = -1;
 static char ipcpath[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static IpcClient ipcclients[IPCMAXCLIENTS];
@@ -137,7 +141,14 @@ jsonnode(Str *b, Node *n)
 	if (n->leaf) {
 		if (n->c)
 			jsonclient(b, n->c);
-		else
+		else if (n->swclass && !n->win) {
+			/* a loaded layout's place for a window yet to open */
+			sputs(b, "{\"placeholder\":true,\"class\":");
+			sjson(b, n->swclass);
+			sputs(b, ",\"instance\":");
+			sjson(b, n->swinstance);
+			sputs(b, "}");
+		} else
 			sprintfs(b, "{\"id\":%lu}", (unsigned long)n->win);
 		return;
 	}
@@ -223,6 +234,10 @@ ipcget(Str *b, const char *what)
 			jsonclient(b, selmon->sel);
 		else
 			sputs(b, "null");
+	} else if (!strcmp(what, "layouts")) {
+		layoutsjson(b);
+	} else if (!strcmp(what, "rules")) {
+		rulesjson(b);
 	} else
 		sputs(b, "null");
 }
@@ -301,6 +316,9 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 		spawn(&a);
 		return NULL;
 	}
+	/* rule add takes key=value pairs, values maybe "quoted" */
+	if (!strncmp(line, "rule add", 8) && (!line[8] || line[8] == ' ' || line[8] == '\t'))
+		return ruleadd(line + 8);
 	for (argv[argc] = strtok_r(line, " \t", &save); argv[argc] && argc < 7;
 	     argv[++argc] = strtok_r(NULL, " \t", &save));
 	argv[argc] = NULL;
@@ -323,7 +341,7 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 #define IS(S) (!strcmp(argv[0], (S)))
 #define NEED(N) do { if (argc < (N) + 1) return "missing argument"; } while (0)
 	if (IS("get_tasks") || IS("get_tags") || IS("get_windows") || IS("get_tree")
-	|| IS("get_focused")) {
+	|| IS("get_focused") || IS("get_layouts") || IS("get_rules")) {
 		ipcget(data, argv[0] + 4);
 	} else if (IS("subscribe")) {
 		NEED(1);
@@ -430,6 +448,13 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 		split(&a);
 	} else if (IS("layout")) {
 		NEED(1);
+		/* saved layouts (layouts.c) */
+		if (!strcmp(argv[1], "save") || !strcmp(argv[1], "load")
+		|| !strcmp(argv[1], "delete")) {
+			NEED(2);
+			return argv[1][0] == 's' ? layoutsave(argv[2])
+				: argv[1][0] == 'l' ? layoutload(argv[2]) : layoutdelete(argv[2]);
+		}
 		if (!strcmp(argv[1], "toggle")) {
 			togglesplit(&a);
 			return NULL;
@@ -481,6 +506,12 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 			a.i = v == ModeNormal ? wmmode : v;
 			setmode(&a);
 		}
+	} else if (IS("rule")) {
+		NEED(1);
+		if (strcmp(argv[1], "del"))
+			return "rule add <key=value ...> or rule del <n|all>";
+		NEED(2);
+		return ruledel(argv[2]);
 	} else if (IS("overview")) {
 		overview(&a);
 	} else if (IS("restart")) {

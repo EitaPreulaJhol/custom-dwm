@@ -21,6 +21,7 @@
  * To understand everything else, start reading main().
  */
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -31,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -220,6 +222,10 @@ struct Node {
 	int decoclipped;       /* showtitlebar 0: strip cut down to decoclip */
 	XRectangle decoclip;
 	unsigned int decogen;
+	/* placeholder of a loaded layout (layouts.c): a leaf without client
+	 * or window that the first window of this class and instance takes */
+	char *swclass, *swinstance;
+	double swexpire; /* time(NULL) after which it goes */
 };
 
 /* what a monitor shows inside one task, saved while another task is active */
@@ -405,6 +411,7 @@ static void overview(const Arg *arg);
 static void ovclick(XButtonPressedEvent *ev);
 static void ovclose(void);
 static void ovdraw(void);
+static void ovdrawthumbs(void);
 static void ovkey(XEvent *e);
 /* IPC (ipc.c) */
 static int ipcfds(fd_set *fds, int maxfd);
@@ -425,6 +432,21 @@ static void compfadeout(Window w);
 static int comptimeout(void);
 static void comppaint(void);
 static void compifevent(XEvent *ev, Bool (*pred)(Display *, XEvent *, XPointer));
+static int compthumb(Window dst, Window w, int x, int y, int tw, int th);
+static void compthumbdesk(Window dst, int sx, int sy, int sw, int sh, int x, int y, int w, int h);
+static void compthumbclip(Window dst, int x, int y, int w, int h);
+static const char *layoutname(int l);
+static int taskarg(const char *s);
+static void alttab(const Arg *arg);
+static void applydynrules(Client *c, const char *class, const char *instance);
+static void layoutclaim(Client *c);
+static int placeholderlive(Node *n);
+static void rulesload(void);
+static const char *layoutsave(const char *name);
+static const char *layoutload(const char *name);
+static const char *layoutdelete(const char *name);
+static const char *ruleadd(char *spec);
+static const char *ruledel(const char *which);
 static Node *decochild(Node *n, int x, int y);
 static void decoshow(Monitor *m, Node *n, int x, int y, int w, int h);
 static Node *nodefocusleaf(Node *n);
@@ -521,6 +543,7 @@ static int compon;         /* the built-in compositor runs (comp.c) */
 static int stateready;     /* scan() finished: state may be saved */
 static int mousedrag;      /* a mouse move/resize loop runs: no animation */
 static int layoutpass;     /* arrange() runs: frames it moves slide */
+static int thumbsdirty;    /* a window's image changed: redraw thumbnails */
 /* the compositor animates what dwm shows and hides (not while adopting
  * windows, cleaning up or following the pointer) */
 #define ANIMATE                 (compon && stateready && !cleaningup && !mousedrag)
@@ -572,6 +595,8 @@ static int vsyncarmed;
 static Time vsynclast;
 static int ovactive, ovtask, ovtag, ovx, ovy, ovw, ovh;
 static int ovlw, ovcw, ovicons; /* label column, cell width, icons per cell */
+static int ovthh;               /* thumbnail height under each cell, 0: none */
+static double ovthumbsdrawn;    /* nowms() of the last thumbnail redraw */
 /* task colour picker (taskcolorpick()) */
 static Window cpwin;
 static int cpactive, cptask, cpsel, cpx, cpy, cpw, cph;
@@ -750,6 +775,16 @@ setframeextents(Window w, int bw, int th, long *cache)
 		PropModeReplace, (unsigned char *)ext, 4);
 }
 
+/* Monotonic clock in milliseconds. */
+static double
+nowms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+
 void
 applyrules(Client *c)
 {
@@ -777,6 +812,7 @@ applyrules(Client *c)
 				c->mon = m;
 		}
 	}
+	applydynrules(c, class, instance); /* "rule add" (layouts.c) */
 	c->tags = c->tags & TAGMASK ? c->tags & TAGMASK : c->mon->tagset[c->mon->seltags];
 }
 
@@ -2882,6 +2918,8 @@ manage(Window w, XWindowAttributes *wa, int adopt)
 		c->mon = selmon;
 		c->task = seltask;
 		applyrules(c);
+		if (!adopt)
+			layoutclaim(c); /* a placeholder of a loaded layout */
 	}
 	updatewindowtype(c);
 	/* dwm restart: the previous instance left tags, monitor, floating
@@ -4240,7 +4278,7 @@ run(void)
 	XEvent ev;
 	fd_set fds;
 	char buf[64];
-	int xfd = ConnectionNumber(dpy), maxfd, ms;
+	int xfd = ConnectionNumber(dpy), maxfd, ms, thumbwait;
 	struct timeval tv;
 
 	/* main event loop */
@@ -4261,12 +4299,22 @@ run(void)
 			handlesignals();
 		if (!running)
 			break;
-		/* everything queued is handled: show it, then wait for more
-		 * (or the next frame of a fade) */
+		/* everything queued is handled: refresh the overview's
+		 * thumbnails (30 times a second at most), show it, then wait
+		 * for more (or the next frame of a fade) */
+		thumbwait = -1;
+		if (ovactive && thumbsdirty && ovthh) {
+			if ((thumbwait = 33 - (int)(nowms() - ovthumbsdrawn)) <= 0) {
+				ovdrawthumbs();
+				thumbwait = -1;
+			}
+		}
 		comppaint();
 		if (XPending(dpy))
 			continue;
 		ms = comptimeout();
+		if (thumbwait > 0 && (ms < 0 || thumbwait < ms))
+			ms = thumbwait;
 		tv.tv_sec = ms / 1000;
 		tv.tv_usec = (ms % 1000) * 1000;
 		FD_ZERO(&fds);
@@ -4631,6 +4679,7 @@ setup(void)
 
 	/* task labels (~/.dwm/tasks), before the monitors are created */
 	loadtasks();
+	rulesload();
 
 	/* init screen */
 	screen = DefaultScreen(dpy);
@@ -4897,6 +4946,8 @@ nodefree(Node *n)
 	}
 	if (n->deco)
 		XDestroyWindow(dpy, n->deco);
+	free(n->swclass);
+	free(n->swinstance);
 	for (m = mons; m; m = m->next)
 		if (m->stripnode == n)
 			m->stripnode = NULL;
@@ -5146,6 +5197,8 @@ treesync(Monitor *m)
 				n->c = c;
 			else if (!stateready && !c)
 				continue; /* not adopted yet */
+			else if (placeholderlive(n))
+				continue; /* waits for its window */
 			else {
 				noderemove(n);
 				continue;
@@ -7039,6 +7092,7 @@ xerror(Display *d, XErrorEvent *ee)
 	|| (ee->request_code == X_GrabButton && ee->error_code == BadAccess)
 	|| (ee->request_code == X_GrabKey && ee->error_code == BadAccess)
 	|| (ee->request_code == X_CopyArea && ee->error_code == BadDrawable)
+	|| (ee->request_code == X_GetGeometry && ee->error_code == BadDrawable)
 	|| compignore(ee))
 		return 0;
 	fprintf(stderr, "dwm: fatal error: request code=%d, error code=%d\n",
@@ -7091,6 +7145,13 @@ ovrowh(void)
 	return bh;
 }
 
+/* A task's row: the line of cells, then their thumbnails. */
+static int
+ovrowstep(void)
+{
+	return ovrowh() + (ovthh ? ovthh + 6 : 0);
+}
+
 /* Fit the panel on m: as many icons per cell as there is room for. */
 static void
 ovgeometry(Monitor *m)
@@ -7110,7 +7171,18 @@ ovgeometry(Monitor *m)
 		if (ovw <= m->ww - 40 || ovicons == 1)
 			break;
 	}
-	ovh = 2 * ovpad + ntasks * ovrowh() + (ntasks - 1) * ovgap;
+	/* with the compositor, a thumbnail of the workspace under each
+	 * cell, as wide as the cell, as tall as there is room for */
+	ovthh = 0;
+	if (ovthumbs && compon) {
+		int h = (ovcw - 6) * m->mh / MAX(1, m->mw);
+		int maxh = (m->wh - 40 - 2 * ovpad - (ntasks - 1) * ovgap) / MAX(1, ntasks)
+			- ovrowh() - 6;
+
+		if ((h = MIN(h, maxh)) >= 24)
+			ovthh = h;
+	}
+	ovh = 2 * ovpad + ntasks * ovrowstep() + (ntasks - 1) * ovgap;
 	ovx = m->wx + (m->ww - ovw) / 2;
 	ovy = m->wy + (m->wh - ovh) / 2;
 }
@@ -7123,6 +7195,65 @@ ovdrawframe(int x, int w, int h)
 	drw_rect(drw, x, h - 1, w, 1, 1, 0);
 	drw_rect(drw, x, 0, 1, h, 1, 0);
 	drw_rect(drw, x + w - 1, 0, 1, h, 1, 0);
+}
+
+/* Under each cell, the workspace as it looks: the desktop and its
+ * windows (tiled, then floating, then fullscreen) at their place, scaled;
+ * their live image, or the last one for a workspace not on screen. The
+ * selected cell is framed in the accent colour, the one on screen like
+ * the selected label. */
+static void
+ovdrawthumbs(void)
+{
+	Monitor *m;
+	Client *c;
+	GC gc = drw->gc;
+	unsigned int bit;
+	int t, i, x, y, w = ovcw - 6, h = ovthh, pass, cx, cy, cw, ch, cur;
+
+	if (!ovactive || !ovthh)
+		return;
+	for (t = 0; t < ntasks; t++)
+		for (i = 0; i < (int)NTAGS; i++) {
+			bit = 1u << i;
+			x = ovpad + ovlw + i * ovcw + 2;
+			y = ovpad + t * (ovrowstep() + ovgap) + ovrowh() + 3;
+			cur = t == seltask && (selmon->tagset[selmon->seltags] & bit);
+			XSetForeground(dpy, gc, t == ovtask && i == ovtag
+				? scheme[SchemeAccent][ColFg].pixel
+				: cur ? scheme[SchemeSel][ColBg].pixel
+				: scheme[SchemeNorm][ColBorder].pixel);
+			XFillRectangle(dpy, ovwin, gc, x - 2, y - 2, w + 4, h + 4);
+			compthumbdesk(ovwin, selmon->mx, selmon->my, selmon->mw, selmon->mh,
+				x, y, w, h);
+			compthumbclip(ovwin, x, y, w, h);
+			for (pass = 0; pass < 3; pass++)
+				for (m = mons; m; m = m->next)
+					for (c = m->clients; c; c = c->next) {
+						if (c->task != t || !(c->tags & bit) || c->minimized
+						|| (c->tags & TAGMASK) == TAGMASK)
+							continue;
+						if (pass != (c->isfullscreen ? 2 : c->isfloating ? 1 : 0)
+						|| (pass == 0 && c->tabhidden))
+							continue;
+						cx = x + (c->x - m->mx) * w / MAX(1, m->mw);
+						cy = y + (c->y - m->my) * h / MAX(1, m->mh);
+						cw = MAX(1, c->w * w / MAX(1, m->mw));
+						ch = MAX(1, c->h * h / MAX(1, m->mh));
+						if (compthumb(ovwin, c->frame, cx, cy, cw, ch))
+							continue;
+						/* never shown since dwm started: a box */
+						cw = MIN(cx + cw, x + w) - MAX(cx, x);
+						ch = MIN(cy + ch, y + h) - MAX(cy, y);
+						if (cw > 0 && ch > 0) {
+							XSetForeground(dpy, gc, scheme[SchemeNorm][ColBg].pixel);
+							XFillRectangle(dpy, ovwin, gc, MAX(cx, x), MAX(cy, y), cw, ch);
+						}
+					}
+			compthumbclip(ovwin, 0, 0, 0, 0);
+		}
+	ovthumbsdrawn = nowms();
+	thumbsdirty = 0;
 }
 
 static void
@@ -7208,8 +7339,9 @@ ovdraw(void)
 				ovdrawframe(x, ovcw - 2, rh);
 		}
 		XCopyArea(dpy, drw->drawable, ovwin, drw->gc, 0, 0, ovw, rh,
-			0, ovpad + t * (rh + ovgap));
+			0, ovpad + t * (ovrowstep() + ovgap));
 	}
+	ovdrawthumbs();
 	XSync(dpy, False);
 }
 
@@ -7335,12 +7467,12 @@ ovkey(XEvent *e)
 static void
 ovclick(XButtonPressedEvent *ev)
 {
-	int rh = ovrowh(), t, i;
+	int step = ovrowstep(), t, i;
 
-	t = (ev->y - ovpad) / (rh + ovgap);
+	t = (ev->y - ovpad) / (step + ovgap);
 	i = (ev->x - ovpad - ovlw) / ovcw;
 	if (ev->y < ovpad || ev->x < ovpad + ovlw || t < 0 || t >= ntasks
-	|| i < 0 || i >= (int)NTAGS || (ev->y - ovpad) % (rh + ovgap) >= rh)
+	|| i < 0 || i >= (int)NTAGS || (ev->y - ovpad) % (step + ovgap) >= step)
 		return;
 	ovgo(t, i);
 }
@@ -7693,6 +7825,8 @@ cpclick(XButtonPressedEvent *ev)
 }
 
 #include "ipc.c"
+#include "layouts.c"
+#include "alttab.c"
 #include "comp.c"
 
 int

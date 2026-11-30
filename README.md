@@ -23,7 +23,11 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   popups, the tab strips and the focus outline (which fades out where it
   was and in where it goes). Windows that a layout change moves or resizes
   slide there in `slideduration` seconds (0.2; 0 makes them jump); moving
-  or resizing with the mouse follows the pointer at once. ARGB windows are blended
+  or resizing with the mouse follows the pointer at once. A window that
+  covers the whole screen (a fullscreen game or video) bypasses the
+  compositor while nothing is drawn over it or animating, so it reaches the
+  screen without the extra copy or frame of latency (`unredirfullscreen`).
+  ARGB windows are blended
   over what is below them. `compositor = 0` in `config.h` (or commenting
   `COMPOSITOR` in `config.mk`) leaves compositing to an external one; dwm
   also steps aside when another compositor already owns `_NET_WM_CM_S0`.
@@ -79,9 +83,31 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   `[urgent=latest] focus`).
 - **Overview** - `Mod+o` shows every task in a panel, one row per task and
   one cell per tag with the icons of its windows (the current workspace
-  framed, urgent cells marked). The arrows (or `j k l ;`) move, `Return` or a
+  framed, urgent cells marked). With the compositor each cell also has a
+  live thumbnail of its workspace: the desktop and its windows at their
+  place, those of tags not on screen as they last looked (`ovthumbs` in
+  `config.h`). The arrows (or `j k l ;`) move, `Return` or a
   click goes there, `1..0` go to that tag of the selected task, `Escape` or
   `Mod+o` closes it.
+- **Window switcher** - `Alt+Tab` lists every window, most recently focused
+  first, whatever task or tag it is on, as a row of thumbnails with icon
+  and title. `Tab` (`Shift+Tab` back, or the arrows) moves, releasing `Alt`
+  or `Return` goes to the selected window (its task and tag, restored if
+  minimized), `Escape` cancels. A quick `Alt+Tab` goes straight to the
+  previous window.
+- **Saved layouts** - `dwm-msg layout save NAME` keeps the tree of the
+  workspace on screen in `~/.dwm/layouts/NAME`, with each window's class,
+  instance and command line; `dwm-msg layout load NAME` puts it back (into
+  an empty workspace, or as one more container) with a placeholder per
+  window and starts the commands: each window takes its place as it opens
+  (i3's `append_layout`). Placeholders not taken in `swallowtimeout`
+  seconds go. `layout delete NAME` and `get_layouts` manage them.
+- **Rules at run time** - `dwm-msg rule add class=Firefox tag=2`,
+  `rule add 'title="two words"' floating=yes`, `rule add class=Slack
+  task=work`: rules for new windows applied after those of `config.h`
+  (class, instance and title match as substrings; `tag`, `floating`,
+  `task`, `monitor`), kept in `~/.dwm/rules`. `get_rules` lists them,
+  `rule del N` / `rule del all` removes them.
 - **IPC** - a Unix socket (`$XDG_RUNTIME_DIR/dwm-<display>.sock`, or a
   private `/tmp/dwm-<uid>/dwm-<display>.sock` when that is not usable; also
   in `$DWM_SOCKET` and the root property `_DWM_IPC_SOCKET`) takes one
@@ -91,6 +117,8 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   `task work`, `newtask name`, `exec cmd` (set `ipcexec = 0` in
   `config.h` to disable it), `resize grow width`, ...) and
   `subscribe focus tag task window tree mode` for a stream of events.
+  Layouts and rules: `layout save|load|delete NAME`, `get_layouts`,
+  `rule add ...`, `rule del N`, `get_rules`.
   `dwm-msg` is the client (`dwm-msg get_tree`, `dwm-msg subscribe focus`);
   see `dwm-msg(1)`.
 - **Gaps and sizes** - uniform 10px inner and outer gaps. Each container

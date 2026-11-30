@@ -59,6 +59,19 @@ every managed window:
 .TP
 .B get_focused
 the focused window, or null.
+.TP
+.B get_layouts
+the names of the saved layouts.
+.TP
+.B get_rules
+the rules added with
+.BR "rule add" :
+.BR index ", " class ", " instance ", " title ", " tags ", " floating
+(null: not set),
+.BR task ", " monitor " (\-1: any) and " rule
+(the rule as
+.B rule add
+takes it).
 .SH COMMANDS
 .TP
 .BR "focus left" | right | up | down
@@ -87,6 +100,28 @@ the layout of the focused window's container (or of the workspace).
 .TP
 .B layout toggle split
 as Mod\-e.
+.TP
+.BI "layout save " name
+save the tree of the workspace on screen in
+.IR ~/.dwm/layouts/name :
+its containers and, for each window, its class, instance and the
+command line of its process
+.RB ( _NET_WM_PID ).
+Names are letters, digits, '.', '_' and '\-'.
+.TP
+.BI "layout load " name
+put a saved layout into the workspace on screen (as the workspace when it
+has no tiled window, else as one more container in it) with a placeholder
+for each window, and run the saved commands (not when
+.B ipcexec
+is 0: open the windows by hand). The first window that opens with the
+class and instance of a placeholder takes its place, on that workspace;
+a placeholder no window took within
+.B swallowtimeout
+seconds goes.
+.TP
+.BI "layout delete " name
+delete a saved layout.
 .TP
 .BI "view " tag
 show tag 1..10.
@@ -126,6 +161,31 @@ enter or leave a binding mode.
 .TP
 .B overview
 show or hide the task overview (Mod\-o).
+.TP
+.BI "rule add " key=value ...
+a rule for the windows that open from now on, applied after those of
+.BR config.h ,
+kept in
+.IR ~/.dwm/rules .
+Keys:
+.BR class ", " instance ", " title
+(substrings to match, at least one),
+.B tag
+(tag numbers:
+.BR tag=2 ", " tag=1,3 ),
+.BR floating=yes | no ,
+.B task
+(a task label or number) and
+.BR monitor .
+A value with spaces goes in double quotes, which the shell must pass on:
+.BR "dwm\-msg rule add 'title=\(dqtwo words\(dq' tag=4" .
+.TP
+.BR "rule del " \fIn\fP | all
+delete rule
+.I n
+(as numbered by
+.BR get_rules )
+or every rule.
 .TP
 .BI "exec " "command line"
 run it with /bin/sh; the rest of the line, ';' included, is the command.

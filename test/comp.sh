@@ -5,6 +5,8 @@
 # screen shows the windows once settled. Windows of a tag fade out and in
 # when it is left and shown again, a window the layout shrinks slides to
 # its new size (slideduration), and the overview popup fades in and out.
+# A fullscreen window bypasses the compositor (the overlay is unmapped)
+# until it leaves fullscreen.
 # Exits non-zero on failure.
 set -u
 
@@ -13,6 +15,7 @@ cc -O2 -o /tmp/setbg test/setbg.c -lX11 || exit 1
 cc -O2 -o /tmp/ewmhwin test/ewmhwin.c -lX11 || exit 1
 cc -O2 -o /tmp/pixelprobe test/pixelprobe.c -lX11 || exit 1
 cc -O2 -o /tmp/rowprobe test/rowprobe.c -lX11 || exit 1
+cc -O2 -o /tmp/overlaystate test/overlaystate.c -lX11 -lXcomposite || exit 1
 cc -O2 -o /tmp/vsyncprobe test/vsyncprobe.c -lX11 -lXpresent || exit 1
 
 export HOME=/tmp/comphome
@@ -192,6 +195,24 @@ echo "slide: least covered $MIN, $STEPS steps between, ends at $LAST" >>"$OUT"
 [ -n "$MIN" ] && [ "$MIN" -lt 600 ] && [ "$STEPS" -ge 3 ] && pass "layout change slides ($STEPS steps)" \
 	|| fail "slide: least covered ${MIN:-none}, $STEPS steps"
 [ "$LAST" -ge 635 ] && pass "slide ends at the full width ($LAST)" || fail "slide ends covering $LAST"
+
+# fullscreen: the window goes to the screen without us, and back
+/tmp/ewmhwin fsw fsw >/dev/null 2>&1 &
+sleep 0.6
+S=$(/tmp/overlaystate)
+[ "$S" = mapped ] && pass "overlay mapped while compositing" || fail "overlay before fullscreen: $S"
+./dwm-msg fullscreen >/dev/null
+sleep 0.6
+S=$(/tmp/overlaystate)
+C=$(/tmp/pixelprobe 20 20 1 | lastcol /dev/stdin)
+[ "$S" = unmapped ] && pass "fullscreen window bypasses the compositor" || fail "fullscreen: overlay $S"
+[ "$C" = "$WIN" ] && pass "fullscreen window on screen by itself" || fail "fullscreen: got $C at 20,20"
+./dwm-msg fullscreen >/dev/null
+sleep 0.6
+S=$(/tmp/overlaystate)
+C=$(/tmp/pixelprobe 5 400 1 | lastcol /dev/stdin)
+[ "$S" = mapped ] && pass "compositing again after fullscreen" || fail "after fullscreen: overlay $S"
+[ "$C" = "$BG" ] && pass "desktop composited again ($C)" || fail "after fullscreen: got $C at 5,400"
 
 kill -0 $DWM_PID 2>/dev/null && pass "dwm alive" || fail "dwm died"
 grep -i "error\|composit" /tmp/dwm.log >>"$OUT" 2>/dev/null

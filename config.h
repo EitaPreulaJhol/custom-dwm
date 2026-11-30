@@ -95,6 +95,9 @@ static const int compositor = 1;     /* 1: built-in compositor (needs COMPOSITOR
 static const double fadeduration = 0.25; /* seconds windows, popups, tab strips and the focus outline take to fade in when shown and out when hidden (0: no fade) */
 static const double slideduration = 0.2; /* seconds a window takes to slide to where a layout change puts it (0: it jumps) */
 static const char compbg[] = "#888888"; /* composited desktop colour when no wallpaper sets _XROOTPMAP_ID */
+static const int unredirfullscreen = 1; /* 1: a window covering the whole screen (fullscreen game or video) bypasses the compositor: no extra copy, no added latency */
+static const int ovthumbs = 1;       /* 1: the overview shows a live thumbnail of each workspace under its cell (needs the compositor) */
+static const int swallowtimeout = 60; /* seconds a placeholder of a loaded layout (dwm-msg layout load) waits for its window */
 static const int autobackandforth = 0; /* 1: Mod+N on the current tag goes back (i3 workspace_auto_back_and_forth) */
 static const int taskbackandforth = 1; /* 1: Mod+Ctrl+N on the active task goes back to the previous task */
 static const int ipcexec = 1; /* 1: allow the IPC "exec" command (dwm-msg exec) */
@@ -212,6 +215,9 @@ static const Key keys[] = {
 	{ MODKEY|ShiftMask,             XK_Delete, deltask,        {0} },
 	/* i3: $mod+Tab workspace back_and_forth */
 	{ MODKEY,                       XK_Tab,    view,           {0} },
+	/* window switcher: every window, most recent first, with thumbnails */
+	{ Mod1Mask,                     XK_Tab,    alttab,         {.i = +1 } },
+	{ Mod1Mask|ShiftMask,           XK_Tab,    alttab,         {.i = -1 } },
 	/* dwm extensions kept out of the way */
 	{ MODKEY,                       XK_j,      focusstack,     {.i = +1 } },
 	{ MODKEY,                       XK_k,      focusstack,     {.i = -1 } },

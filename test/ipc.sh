@@ -200,8 +200,11 @@ key super+o
 OX=$(xwininfo -id "$OV" | awk '/Absolute upper-left X/ {print $4}')
 OY=$(xwininfo -id "$OV" | awk '/Absolute upper-left Y/ {print $4}')
 OW=$(xwininfo -id "$OV" | awk '/Width:/ {print $2}')
-echo "overview at $OX,$OY width $OW" >>"$OUT"
-xdotool mousemove $((OX + OW - 8 - 6)) $((OY + 8 + 18 + 4 + 9)) click 1
+OH=$(xwininfo -id "$OV" | awk '/Height:/ {print $2}')
+# two rows (8px padding, 4px between): taller with the workspace thumbnails
+STEP=$(((OH - 2 * 8 - 4) / 2))
+echo "overview at $OX,$OY width $OW, rows of $STEP" >>"$OUT"
+xdotool mousemove $((OX + OW - 8 - 6)) $((OY + 8 + STEP + 4 + 9)) click 1
 sleep 0.4
 check "click goes to task 2 tag 10" 19 "$(curdesk)"
 check "click closed it" IsUnMapped "$(shown "$OV")"
