@@ -34,11 +34,18 @@ typedef struct {
 /* layouts.c */
 static void layoutsjson(Str *b);
 static void rulesjson(Str *b);
+/* launcher.c */
+static const char *lnipc(char *line, Str *data);
+static void lnipcgone(int fd);
 
 static int ipcfd = -1;
 static char ipcpath[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static IpcClient ipcclients[IPCMAXCLIENTS];
 static int nipcclients;
+/* the client whose command runs (ipcread()), and the "error" a command
+ * returns when its reply comes later (the launcher's, when it closes) */
+static int ipccurfd = -1;
+static const char ipcdefer[] = "reply deferred";
 /* last state sent as events (ipcstatechanged()) */
 static Window ipclastsel;
 static int ipclasttask = -1, ipclastmode = -1;
@@ -316,6 +323,9 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 		spawn(&a);
 		return NULL;
 	}
+	/* launcher takes its flags, "quoted" by dwm-msg */
+	if (!strncmp(line, "launcher", 8) && (!line[8] || line[8] == ' ' || line[8] == '\t'))
+		return lnipc(line + 8, data);
 	/* rule add takes key=value pairs, values maybe "quoted" */
 	if (!strncmp(line, "rule add", 8) && (!line[8] || line[8] == ' ' || line[8] == '\t'))
 		return ruleadd(line + 8);
@@ -528,8 +538,12 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 static void
 ipcdrop(int i)
 {
-	close(ipcclients[i].fd);
+	int fd = ipcclients[i].fd;
+
+	close(fd);
 	ipcclients[i] = ipcclients[--nipcclients];
+	/* it was waiting for the launcher: close it */
+	lnipcgone(fd);
 }
 
 /* Write all of s or drop the client: a reader that does not keep up with
@@ -688,15 +702,21 @@ ipcread(int i)
 		data.len = 0;
 		if (data.s)
 			data.s[0] = '\0';
+		ipccurfd = fd;
 		for (cmd = line; cmd && *cmd && !err; cmd = save) {
-			save = strncmp(cmd + strspn(cmd, " \t"), "exec ", 5) ? strchr(cmd, ';') : NULL;
+			save = strncmp(cmd + strspn(cmd, " \t"), "exec ", 5)
+				&& strncmp(cmd + strspn(cmd, " \t"), "launcher", 8) ? strchr(cmd, ';') : NULL;
 			if (save)
 				*save++ = '\0';
 			if (!*(cmd + strspn(cmd, " \t")))
 				continue;
 			err = ipccommand(cmd, &data, &sub);
 		}
+		ipccurfd = -1;
 		free(line);
+		/* the launcher answers when it closes; later lines wait */
+		if (err == ipcdefer)
+			break;
 		ok = !err;
 		reply.len = 0;
 		if (data.len)

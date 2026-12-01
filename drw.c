@@ -251,6 +251,9 @@ drw_rect(Drw *drw, int x, int y, unsigned int w, unsigned int h, int filled, int
 		XDrawRectangle(drw->dpy, drw->drawable, drw->gc, x, y, w - 1, h - 1);
 }
 
+/* drw_text_fg(): draw in this colour over what is there (no background) */
+static Clr *textfg;
+
 int
 drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lpad, const char *text, int invert)
 {
@@ -270,14 +273,16 @@ drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lp
 	static unsigned int nomatches[128], ellipsis_width, invalid_width;
 	static const char invalid[] = "�";
 
-	if (!drw || (render && (!drw->scheme || !w)) || !text || !drw->fonts)
+	if (!drw || (render && ((!drw->scheme && !textfg) || !w)) || !text || !drw->fonts)
 		return 0;
 
 	if (!render) {
 		w = invert ? invert : ~invert;
 	} else {
-		XSetForeground(drw->dpy, drw->gc, drw->scheme[invert ? ColFg : ColBg].pixel);
-		XFillRectangle(drw->dpy, drw->drawable, drw->gc, x, y, w, h);
+		if (!textfg) {
+			XSetForeground(drw->dpy, drw->gc, drw->scheme[invert ? ColFg : ColBg].pixel);
+			XFillRectangle(drw->dpy, drw->drawable, drw->gc, x, y, w, h);
+		}
 		if (w < lpad)
 			return x + w;
 		d = XftDrawCreate(drw->dpy, drw->drawable,
@@ -339,7 +344,7 @@ drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lp
 			if (render) {
 				/* The reference i3/polybar bar draws the baseline 1px higher. */
 			ty = y + (h - usedfont->h) / 2 + usedfont->xfont->ascent - 1;
-				XftDrawStringUtf8(d, &drw->scheme[invert ? ColBg : ColFg],
+				XftDrawStringUtf8(d, textfg ? textfg : &drw->scheme[invert ? ColBg : ColFg],
 				                  usedfont->xfont, x, ty, (XftChar8 *)utf8str, utf8strlen);
 			}
 			x += ew;
@@ -411,6 +416,21 @@ no_match:
 		XftDrawDestroy(d);
 
 	return x + (render ? w : 0);
+}
+
+/* Text in fg over the drawable as it is, without filling a background:
+ * for text over something drawn before (rounded boxes, other text). */
+int
+drw_text_fg(Drw *drw, int x, int y, unsigned int w, unsigned int h, const char *text, Clr *fg)
+{
+	int r;
+
+	if (!fg || !w)
+		return x;
+	textfg = fg;
+	r = drw_text(drw, x, y, w, h, 0, text, 0);
+	textfg = NULL;
+	return r;
 }
 
 static unsigned long

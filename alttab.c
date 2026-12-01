@@ -204,6 +204,7 @@ alttab(const Arg *arg)
 	if (ovactive)
 		ovclose();
 	cpclose();
+	lncancel();
 	atlist();
 	if (!atn)
 		return;

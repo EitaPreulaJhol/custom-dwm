@@ -153,8 +153,21 @@ Start
 .BR st (1).
 .TP
 .B Mod\-d
-Start
-.BR launcher-rs .
+Open the built-in launcher (launcher-rs's strip): type to search the
+applications,
+.B Tab
+for the commands of
+.BR $PATH ,
+.B Return
+runs,
+.B Escape
+or
+.B Mod\-d
+closes. Matched characters and the selection's outline take the active
+task's colour. See
+.B dwm\-msg launcher \-\-help
+and
+.BR dwm\-msg (1).
 .TP
 .B Mod\-f
 Start
@@ -205,8 +218,10 @@ Focus the urgent window, on whatever task and tag it is (i3's
 .TP
 .B Mod\-o
 Show the task overview: one row per task and one cell per tag with the icons
-of its windows; the current workspace is framed, urgent cells are marked. The
-arrows (or j k l ;) move, Return or a click goes to the selected cell, 1..0
+of its windows; the current workspace is framed, urgent cells are marked. A
+line under the rows shows the icon and title of each window of the selected
+cell. The
+arrows move, Return or a click goes to the selected cell, 1..0
 go to that tag of the selected task, Escape or Mod\-o close it.
 .TP
 .B Mod\-space

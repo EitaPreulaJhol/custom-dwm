@@ -55,6 +55,7 @@
 
 #include "drw.h"
 #include "icontheme.h"
+#include "launcher.h"
 #include "util.h"
 
 /* macros */
@@ -499,6 +500,14 @@ static void promptend(int commit);
 static void promptkey(XEvent *e);
 static void renametask(const Arg *arg);
 static void taskcolorpick(const Arg *arg);
+static void launcher(const Arg *arg);
+static void lnkey(XEvent *e);
+static void lnclick(XButtonPressedEvent *ev);
+static void lndraw(void);
+static void lncancel(void);
+static void lncleanup(void);
+static void lntaskcolorchanged(void);
+static int spawnargv(char **argv, const char *dir, char *err, size_t errsz);
 static void cpclick(XButtonPressedEvent *ev);
 static void cpclose(void);
 static void cpdraw(void);
@@ -585,6 +594,9 @@ static int outlinetabvalid;
 static XRectangle outlinetab;
 /* task overview (overview()) */
 static Window ovwin;
+/* application launcher (launcher.c) */
+static int lnactive;
+static Window lnwin;
 /* vblank pacing of interactive move/resize (Present extension) */
 static int presentop = -1;      /* Present major opcode, -1: throttle instead */
 static Window vsyncwin = None;  /* unmapped 1x1 window: its position picks the CRTC */
@@ -1011,6 +1023,13 @@ buttonpress(XEvent *e)
 	Node *n, *l;
 
 	click = ClkRootWin;
+	if (lnactive) {
+		if (ev->window == lnwin) {
+			lnclick(ev);
+			return;
+		}
+		lncancel();
+	}
 	if (cpactive) {
 		if (ev->window == cpwin) {
 			cpclick(ev);
@@ -1095,6 +1114,7 @@ cleanup(void)
 		free(systray);
 	}
 
+	lncleanup();
 	ovclose();
 	if (ovwin)
 		XDestroyWindow(dpy, ovwin);
@@ -2261,6 +2281,8 @@ drawbars(void)
 	for (m = mons; m; m = m->next)
 		drawbar(m);
 	ovdraw();
+	/* the launcher's highlight follows the active task's colour */
+	lntaskcolorchanged();
 }
 
 void
@@ -2273,7 +2295,9 @@ expose(XEvent *e)
 
 	if (ev->count != 0)
 		return;
-	if (ovactive && ev->window == ovwin)
+	if (lnactive && ev->window == lnwin)
+		lndraw();
+	else if (ovactive && ev->window == ovwin)
 		ovdraw();
 	else if (cpactive && ev->window == cpwin)
 		cpdraw();
@@ -2862,6 +2886,10 @@ keypress(XEvent *e)
 	KeySym keysym;
 	XKeyEvent *ev;
 
+	if (lnactive) {
+		lnkey(e);
+		return;
+	}
 	if (cpactive) {
 		cpkey(e);
 		return;
@@ -3625,6 +3653,7 @@ propertynotify(XEvent *e)
 		if (ev->atom == XA_WM_NAME || ev->atom == netatom[NetWMName]) {
 			updatetitle(c);
 			drawbar(c->mon);
+			ovdraw();
 		}
 		if (ev->atom == XA_WM_CLASS) {
 			updateclass(c);
@@ -4903,6 +4932,63 @@ spawn(const Arg *arg)
 		execvp(((char **)arg->v)[0], (char **)arg->v);
 		die("dwm: execvp '%s' failed:", ((char **)arg->v)[0]);
 	}
+}
+
+/* Run argv detached (its own session), in dir when given, with stdin,
+ * stdout and stderr on /dev/null (the launcher). -1 and err when it could
+ * not run: the child reports a failed exec through a close-on-exec pipe. */
+static int
+spawnargv(char **argv, const char *dir, char *err, size_t errsz)
+{
+	struct sigaction sa;
+	pid_t pid;
+	int p[2], e = 0, fd;
+	ssize_t r;
+
+	if (pipe(p) < 0) {
+		snprintf(err, errsz, "could not run `%s`: %s", argv[0], strerror(errno));
+		return -1;
+	}
+	fcntl(p[0], F_SETFD, FD_CLOEXEC);
+	fcntl(p[1], F_SETFD, FD_CLOEXEC);
+	if ((pid = fork()) == -1) {
+		close(p[0]);
+		close(p[1]);
+		snprintf(err, errsz, "could not run `%s`: %s", argv[0], strerror(errno));
+		return -1;
+	}
+	if (pid == 0) {
+		if (dpy)
+			close(ConnectionNumber(dpy));
+		close(p[0]);
+		setsid();
+		sigemptyset(&sa.sa_mask);
+		sa.sa_flags = 0;
+		sa.sa_handler = SIG_DFL;
+		sigaction(SIGCHLD, &sa, NULL);
+		if ((fd = open("/dev/null", O_RDWR)) >= 0) {
+			dup2(fd, 0);
+			dup2(fd, 1);
+			dup2(fd, 2);
+			if (fd > 2)
+				close(fd);
+		}
+		if (dir && chdir(dir) < 0)
+			; /* run it where we are, like launcher-rs */
+		execvp(argv[0], argv);
+		e = errno;
+		if (write(p[1], &e, sizeof e) < 0)
+			_exit(127);
+		_exit(127);
+	}
+	close(p[1]);
+	while ((r = read(p[0], &e, sizeof e)) < 0 && errno == EINTR);
+	close(p[0]);
+	if (r == (ssize_t)sizeof e) {
+		snprintf(err, errsz, "could not run `%s`: %s", argv[0], strerror(e));
+		return -1;
+	}
+	return 0;
 }
 
 void
@@ -7214,7 +7300,8 @@ systraytomon(Monitor *m) {
 
 /* ---- task overview ------------------------------------------------------
  * A panel over the focused monitor with one row per task and one cell per
- * tag showing the icons of its windows. Arrows (or j k l ;) move, Return
+ * tag showing the icons of its windows, and under them the icon and title of
+ * each window of the selected cell. Arrows move, Return
  * or a click goes there, 1..0 go to that tag of the selected task, Escape
  * or Mod+o closes it. */
 
@@ -7257,13 +7344,14 @@ ovgeometry(Monitor *m)
 	ovthh = 0;
 	if (ovthumbs && compon) {
 		int h = (ovcw - 6) * m->mh / MAX(1, m->mw);
-		int maxh = (m->wh - 40 - 2 * ovpad - (ntasks - 1) * ovgap) / MAX(1, ntasks)
+		int maxh = (m->wh - 40 - 2 * ovpad - ntasks * ovgap - ovrowh()) / MAX(1, ntasks)
 			- ovrowh() - 6;
 
 		if ((h = MIN(h, maxh)) >= 24)
 			ovthh = h;
 	}
-	ovh = 2 * ovpad + ntasks * ovrowstep() + (ntasks - 1) * ovgap;
+	/* last line: the titles of the selected cell's windows */
+	ovh = 2 * ovpad + ntasks * ovrowstep() + ntasks * ovgap + ovrowh();
 	ovx = m->wx + (m->ww - ovw) / 2;
 	ovy = m->wy + (m->wh - ovh) / 2;
 }
@@ -7335,6 +7423,50 @@ ovdrawthumbs(void)
 		}
 	ovthumbsdrawn = nowms();
 	thumbsdirty = 0;
+}
+
+/* Below the rows, one label (icon and title) for each window of the
+ * selected cell, side by side, the focused one highlighted. */
+static void
+ovdrawtitles(void)
+{
+	Monitor *m;
+	Client *c;
+	int n = 0, k = 0, x, w, lw, iw, sel, rh = ovrowh();
+	unsigned int bit = 1u << ovtag;
+
+	for (m = mons; m; m = m->next)
+		for (c = m->clients; c; c = c->next)
+			if (c->task == ovtask && (c->tags & bit) && (c->tags & TAGMASK) != TAGMASK)
+				n++;
+	w = ovw - 2 * ovpad;
+	drw_setscheme(drw, scheme[SchemeNorm]);
+	drw_rect(drw, 0, 0, ovw, rh, 1, 1);
+	if (!n)
+		drw_text(drw, ovpad, 0, w, rh, 2, "(empty)", 0);
+	for (m = mons; m; m = m->next)
+		for (c = m->clients; c; c = c->next) {
+			if (c->task != ovtask || !(c->tags & bit) || (c->tags & TAGMASK) == TAGMASK)
+				continue;
+			x = ovpad + k * w / n;
+			lw = (k + 1) * w / n - k * w / n - (k + 1 < n ? ovgap : 0);
+			k++;
+			if (lw <= 4)
+				continue;
+			sel = c == c->mon->sel && c->tags & c->mon->tagset[c->mon->seltags];
+			drw_setscheme(drw, scheme[sel ? SchemeSel : SchemeNorm]);
+			drw_rect(drw, x, 0, lw, rh, 1, 1);
+			iw = 0;
+			if (c->icon && lw > ICONSIZE + 4) {
+				drw_icon(drw, x + 2, (rh - ICONSIZE) / 2, c->icon,
+					&scheme[sel ? SchemeSel : SchemeNorm][ColBg]);
+				iw = ICONSIZE + 4;
+			}
+			if (lw - iw - 2 > 0)
+				drw_text(drw, x + 2 + iw, 0, lw - iw - 2, rh, 2, c->name, 0);
+		}
+	XCopyArea(dpy, drw->drawable, ovwin, drw->gc, 0, 0, ovw, rh,
+		0, ovpad + ntasks * (ovrowstep() + ovgap));
 }
 
 static void
@@ -7422,6 +7554,7 @@ ovdraw(void)
 		XCopyArea(dpy, drw->drawable, ovwin, drw->gc, 0, 0, ovw, rh,
 			0, ovpad + t * (ovrowstep() + ovgap));
 	}
+	ovdrawtitles();
 	ovdrawthumbs();
 	XSync(dpy, False);
 }
@@ -7462,6 +7595,7 @@ overview(const Arg *arg)
 	int i;
 
 	(void)arg;
+	lncancel();
 	if (ovactive) {
 		ovclose();
 		return;
@@ -7522,16 +7656,16 @@ ovkey(XEvent *e)
 	case XK_Return: case XK_KP_Enter: case XK_space:
 		ovgo(ovtask, ovtag);
 		return;
-	case XK_Left: case XK_j:
+	case XK_Left:
 		ovtag = (ovtag + NTAGS - 1) % NTAGS;
 		break;
-	case XK_Right: case XK_semicolon:
+	case XK_Right:
 		ovtag = (ovtag + 1) % NTAGS;
 		break;
-	case XK_Up: case XK_l:
+	case XK_Up:
 		ovtask = (ovtask + ntasks - 1) % ntasks;
 		break;
-	case XK_Down: case XK_k: case XK_Tab:
+	case XK_Down: case XK_Tab:
 		ovtask = (ovtask + 1) % ntasks;
 		break;
 	default:
@@ -7776,6 +7910,7 @@ taskcolorpick(const Arg *arg)
 	char hex[8];
 	int i, t = arg->i < 0 ? seltask : arg->i;
 
+	lncancel();
 	if (t >= ntasks)
 		return;
 	if (cpactive) {
@@ -7909,6 +8044,7 @@ cpclick(XButtonPressedEvent *ev)
 #include "layouts.c"
 #include "alttab.c"
 #include "comp.c"
+#include "launcher.c"
 
 int
 main(int argc, char *argv[])

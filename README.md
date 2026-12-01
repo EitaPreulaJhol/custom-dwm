@@ -83,12 +83,36 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   `[urgent=latest] focus`).
 - **Overview** - `Mod+o` shows every task in a panel, one row per task and
   one cell per tag with the icons of its windows (the current workspace
-  framed, urgent cells marked). With the compositor each cell also has a
+  framed, urgent cells marked), and under the rows the icon and title of
+  each window of the selected cell. With the compositor each cell also has a
   live thumbnail of its workspace: the desktop and its windows at their
   place, those of tags not on screen as they last looked (`ovthumbs` in
-  `config.h`). The arrows (or `j k l ;`) move, `Return` or a
+  `config.h`). The arrows move, `Return` or a
   click goes there, `1..0` go to that tag of the selected task, `Escape` or
   `Mod+o` closes it.
+- **Launcher** - `Mod+d` opens launcher-rs, built in (`launcher.c`, no
+  external process): a strip over the top edge with a prompt, the query and
+  a row of the `.desktop` applications of the XDG data directories, with
+  their icons (icon theme with `index.theme`, inheritance, the best size,
+  SVGs rendered at that size). `Name`, `GenericName`, `Keywords` and
+  `Categories` are searched by `fuzzy` (default), `prefix` or `substring`
+  matching, sorted by score; `NoDisplay`, `Hidden`, `TryExec`,
+  `OnlyShowIn`/`NotShowIn` and localized names are honoured, and `Exec`
+  field codes, `Terminal=true` and `Path=` when launching. `Tab` switches to
+  the executables of `$PATH`. Keys: `Return` runs, `Escape` (or `Mod+d`)
+  closes, arrows/`Ctrl+N`/`Ctrl+P`/`PgUp`/`PgDn` move, `Home`/`End`,
+  `Ctrl+A E B F H D W U K`, `Alt+B F`, `Ctrl+arrows`, click and wheel.
+  Matched characters and the selection's outline take the active task's
+  colour (`Shift+Button3` on a task; `col_accent` when it has none) unless
+  the configuration sets `highlight_fg` or `selection_border`.
+  `launcherdefaults` in `config.h` holds the defaults; the launcher-rs TOML
+  file (`$LAUNCHER_CONFIG`, `~/.config/launcher-rs/config.toml`) and the
+  flags of `dwm-msg launcher` (all of launcher-rs's: `--theme`, `-b`,
+  `--width 60% --align center`, `-m primary`, `--match`, `-nb`..., see
+  `dwm-msg launcher --help`) override it; 14 themes
+  (`dwm-msg launcher --themes`). dmenu mode:
+  `ls | dwm-msg launcher --dmenu -p 'Pick: '` prints the chosen line
+  (`--exec` runs it with the shell), exit status 1 when cancelled.
 - **Window switcher** - `Alt+Tab` lists every window, most recently focused
   first, whatever task or tag it is on, as a row of thumbnails with icon
   and title. `Tab` (`Shift+Tab` back, or the arrows) moves, releasing `Alt`
@@ -236,7 +260,7 @@ keeps crashing) and logs its errors to `~/.dwm/dwm.log`. `dwm-restart` and
 | Binding | Action |
 |---|---|
 | `Mod+Return` | start `st` |
-| `Mod+f` / `Mod+d` | pcmanfm / launcher |
+| `Mod+f` / `Mod+d` | pcmanfm / launcher (built in; `Mod+d` again closes it) |
 | `Mod+Shift+s` | flameshot |
 | `Mod+q` | close the focused window |
 | `Mod+arrows` | focus left/down/up/right through the tree (tabs are left/right, stacked rows up/down) |

@@ -72,6 +72,46 @@ static const char *taskpalette[] = {
 	"#00acc1", "#00897b", "#43a047", "#7cb342", "#c0ca33", "#fdd835", "#6d4c41", "#546e7a",
 };
 
+/* application launcher (Mod+d; dwm-msg launcher [flags], see
+ * dwm-msg launcher --help): launcher-rs built in. These are its defaults;
+ * ~/.config/launcher-rs/config.toml (or $LAUNCHER_CONFIG) and the flags
+ * override them. NULL colours come from the theme (or this look); matched
+ * characters and the selection's outline take the active task's colour
+ * (taskpalette above, col_accent by default) unless highlight_fg or
+ * selection_border is set ("none" turns the highlight off). */
+static const LauncherConfig launcherdefaults = {
+	/* [bar] */
+	.edge = "top", .offset = 0, .height = 18, .margin = 0,
+	.width = "",                    /* "" = monitor width - 2 margin; "600" or "80%" */
+	.align = "left",                /* left | center | right */
+	/* [monitor]: focused | primary | pointer | RandR index | connector name */
+	.monitor = "focused",
+	/* [appearance] */
+	.font = "Sans", .font_size = 12.0, .font_weight = 400,
+	.prompt = "Run: ", .placeholder = NULL,
+	.icon_theme = "",               /* "" = the GTK theme, then Adwaita/hicolor */
+	.icon_size = 14, .show_icons = 1,
+	/* [style] */
+	.theme = "",                    /* see dwm-msg launcher --themes */
+	.bg = NULL, .fg = NULL, .prompt_fg = NULL, .input_fg = NULL, .cursor = NULL,
+	.placeholder_fg = NULL, .selection_bg = NULL, .selection_fg = NULL, .scroll_fg = NULL,
+	.highlight_fg = NULL,           /* NULL: the task colour */
+	.panel_border = NULL, .panel_border_width = 0.0,
+	.selection_border = NULL,       /* NULL: the task colour */
+	.selection_border_width = 1.0, .selection_radius = 0.0,
+	.input_bg = NULL, .input_border = NULL, .input_border_width = 0.0, .input_radius = 0.0,
+	.icon_radius = 0.0, .search_width = "120", .cursor_width = 1.5,
+	.padding = 2.0, .gap = 0.0, .item_gap = 0.0, .item_padding = 10.0,
+	/* [behavior] */
+	.match_mode = "fuzzy",          /* prefix | substring | fuzzy */
+	.case_sensitive = 0, .sort = 1,
+	.terminal = "",                 /* "" = $TERMINAL, then a known terminal */
+	.print_selection = 0,
+	.shell = "/bin/sh",             /* dwm-msg launcher --dmenu --exec */
+	.fallback_icon = "application-x-executable",
+	.max_results = 0,
+};
+
 static const Rule rules[] = {
 	/* xprop(1):
 	 *	WM_CLASS(STRING) = instance, class
@@ -120,7 +160,6 @@ static const int ipcexec = 1; /* 1: allow the IPC "exec" command (dwm-msg exec) 
 static const char *termcmd[]  = { "st", NULL };
 static const char *filecmd[]  = { "pcmanfm", NULL };
 static const char *shotcmd[]  = { "flameshot", "gui", NULL };
-static const char *launchercmd[] = { "launcher-rs", NULL };
 static const char *exitcmd[]  = { "dwm-exit", NULL };
 static const char *calendarcmd[] = { "/bin/sh", "-c",
 	"$HOME/.config/polybar/scripts/toggle-calendar.sh", NULL };
@@ -135,8 +174,8 @@ static const Key keys[] = {
 	{ MODKEY|ShiftMask,             XK_s,      spawn,          {.v = shotcmd } },
 	/* i3: $mod+q kill */
 	{ MODKEY,                       XK_q,      killclient,     {0} },
-	/* i3: $mod+d exec launcher-rs */
-	{ MODKEY,                       XK_d,      spawn,          {.v = launchercmd } },
+	/* i3: $mod+d exec launcher-rs (built in: launcher.c) */
+	{ MODKEY,                       XK_d,      launcher,       {0} },
 	/* i3: $mod+arrows focus left/down/up/right */
 	{ MODKEY,                       XK_Left,   focusdir,       {.i = DirLeft } },
 	{ MODKEY,                       XK_Down,   focusdir,       {.i = DirDown } },

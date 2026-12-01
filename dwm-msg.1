@@ -162,6 +162,31 @@ enter or leave a binding mode.
 .B overview
 show or hide the task overview (Mod\-o).
 .TP
+.BI "launcher " "\fR[\fPflags\fR]\fP"
+open the launcher strip (as Mod\-d) and wait until it closes: the flags of
+launcher-rs
+.RB ( "\-\-help" ,
+.BR \-\-themes ,
+.BR \-\-theme ,
+.BR \-p ,
+.BR \-b ,
+.BR "\-m primary" ,
+.BR "\-\-width 60%" ,
+.BR "\-\-match prefix" ,
+.BR \-nb ...).
+.B dwm\-msg
+prints what was chosen (with
+.BR \-\-print ,
+or the typed text when nothing matches) instead of the JSON reply, and
+exits 0, 1 when the strip was cancelled or 2 on an error. With
+.BR \-d / \-\-dmenu
+it reads its standard input first and offers those lines:
+.B ls | dwm\-msg launcher \-d
+prints the chosen one;
+.B \-\-exec
+runs it with the configured shell. Only one strip is open at a time; it
+closes when the client goes away.
+.TP
 .BI "rule add " key=value ...
 a rule for the windows that open from now on, applied after those of
 .BR config.h ,
