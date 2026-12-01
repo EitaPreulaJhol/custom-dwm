@@ -26,6 +26,7 @@ typedef struct {
 	Window root;
 	Drawable drawable;
 	GC gc;
+	XftDraw *xftdraw; /* on drawable, made on first use */
 	XImage *iconimg;
 	Clr *scheme;
 	Fnt *fonts;

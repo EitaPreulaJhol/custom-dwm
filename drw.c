@@ -79,11 +79,15 @@ drw_resize(Drw *drw, unsigned int w, unsigned int h)
 	if (drw->drawable)
 		XFreePixmap(drw->dpy, drw->drawable);
 	drw->drawable = XCreatePixmap(drw->dpy, drw->root, w, h, DefaultDepth(drw->dpy, drw->screen));
+	if (drw->xftdraw)
+		XftDrawChange(drw->xftdraw, drw->drawable);
 }
 
 void
 drw_free(Drw *drw)
 {
+	if (drw->xftdraw)
+		XftDrawDestroy(drw->xftdraw);
 	XFreePixmap(drw->dpy, drw->drawable);
 	XFreeGC(drw->dpy, drw->gc);
 	if (drw->iconimg)
@@ -285,9 +289,12 @@ drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lp
 		}
 		if (w < lpad)
 			return x + w;
-		d = XftDrawCreate(drw->dpy, drw->drawable,
-		                  DefaultVisual(drw->dpy, drw->screen),
-		                  DefaultColormap(drw->dpy, drw->screen));
+		/* one XftDraw (and its Render picture) for all the text */
+		if (!drw->xftdraw)
+			drw->xftdraw = XftDrawCreate(drw->dpy, drw->drawable,
+			                             DefaultVisual(drw->dpy, drw->screen),
+			                             DefaultColormap(drw->dpy, drw->screen));
+		d = drw->xftdraw;
 		x += lpad;
 		w -= lpad;
 	}
@@ -412,9 +419,6 @@ no_match:
 			}
 		}
 	}
-	if (d)
-		XftDrawDestroy(d);
-
 	return x + (render ? w : 0);
 }
 
@@ -487,8 +491,8 @@ drw_map(Drw *drw, Window win, int x, int y, unsigned int w, unsigned int h)
 	if (!drw)
 		return;
 
+	/* no XSync(): the event loop flushes before it waits */
 	XCopyArea(drw->dpy, drw->drawable, win, drw->gc, x, y, w, h, x, y);
-	XSync(drw->dpy, False);
 }
 
 unsigned int

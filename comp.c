@@ -74,6 +74,13 @@ struct CompWin {
 	Picture lastpict;
 	int lpw, lph;
 	XserverRegion shape; /* bounding shape in root coordinates, or None */
+	int shaped;          /* has a bounding shape: -1 not asked yet, then
+	                      * kept up to date by ShapeNotify */
+	int geomfresh;       /* x..bw just read from the server: compbind()
+	                      * need not ask the pixmap's size */
+	XserverRegion under; /* comppaint(): what of it to paint once the
+	                      * opaque windows are (not covered by them) */
+	int blend;           /* comppaint(): painted in the bottom-up pass */
 	double opacity, from, to, t0;
 	int fading;
 	int sliding;         /* shown at a rectangle going from s* to d* */
@@ -88,6 +95,8 @@ static Window compoverlay;
 static Picture compoverpict, compbackpict, comprootpict, compalphapict;
 static Pixmap compbackpix, compalphapix;
 static XserverRegion compdirty, compparts;
+static XserverRegion comprect, compleft; /* scratch: a rectangle, what is
+                                          * left to paint in comppaint() */
 static int compdirtyset;
 static int compw, comph;
 static int compdamageev, compshapeev;
@@ -104,6 +113,7 @@ static Picture compthumbpict;
 
 static void compredirect(int on);
 static double compsent;  /* when it was presented */
+static double compframe; /* when the last frame was painted */
 #ifdef PRESENT
 static int compvsyncon;  /* frames go out with XPresentPixmap */
 static int compresentop = -1;
@@ -114,6 +124,15 @@ static struct {
 	XserverRegion stale; /* changed since this buffer was last presented */
 	int busy;            /* the server may still read it */
 } compbufs[COMPBUFS];
+#endif /* PRESENT */
+
+/* Frames are timed by refreshrate, not by the vblank: without it,
+ * comppaint() would paint after every batch of events (some 200 times a
+ * second while windows fade), far more than the screen shows. */
+#ifdef PRESENT
+#define COMPTIMED   (!compvsyncon && refreshrate > 0)
+#else
+#define COMPTIMED   (refreshrate > 0)
 #endif /* PRESENT */
 
 static double
@@ -166,7 +185,6 @@ static void
 compdirtyrect(int x, int y, int w, int h)
 {
 	XRectangle r;
-	XserverRegion t;
 
 	if (w <= 0 || h <= 0)
 		return;
@@ -174,9 +192,8 @@ compdirtyrect(int x, int y, int w, int h)
 	r.y = y;
 	r.width = w;
 	r.height = h;
-	t = XFixesCreateRegion(dpy, &r, 1);
-	XFixesUnionRegion(dpy, compdirty, compdirty, t);
-	XFixesDestroyRegion(dpy, t);
+	XFixesSetRegion(dpy, comprect, &r, 1);
+	XFixesUnionRegion(dpy, compdirty, compdirty, comprect);
 	compdirtyset = 1;
 }
 
@@ -266,14 +283,19 @@ compbind(CompWin *cw)
 		return 0;
 	cw->pixmap = XCompositeNameWindowPixmap(dpy, cw->id);
 	/* the server may have resized the window already (its ConfigureNotify
-	 * not read yet): a slide scales by the size the pixmap really has */
-	if (XGetGeometry(dpy, cw->pixmap, &r, &i, &i, &pw, &ph, &u, &u)) {
+	 * not read yet): a slide scales by the size the pixmap really has.
+	 * Not asked when the geometry was read from the server just now. */
+	if (cw->geomfresh) {
+		cw->pw = cw->w + 2 * cw->bw;
+		cw->ph = cw->h + 2 * cw->bw;
+	} else if (XGetGeometry(dpy, cw->pixmap, &r, &i, &i, &pw, &ph, &u, &u)) {
 		cw->pw = pw;
 		cw->ph = ph;
 	} else {
 		cw->pw = cw->w + 2 * cw->bw;
 		cw->ph = cw->h + 2 * cw->bw;
 	}
+	cw->geomfresh = 0;
 	pa.subwindow_mode = IncludeInferiors;
 	cw->picture = XRenderCreatePicture(dpy, cw->pixmap, fmt, CPSubwindowMode, &pa);
 	XRenderSetPictureFilter(dpy, cw->picture, FilterBilinear, NULL, 0);
@@ -293,8 +315,11 @@ compshape(CompWin *cw)
 	cw->shape = None;
 	if (!cw->id || cw->inputonly)
 		return;
-	if (!XShapeQueryExtents(dpy, cw->id, &bs, &xbs, &ybs, &wbs, &hbs,
-		&cs, &xcs, &ycs, &wcs, &hcs) || !bs)
+	/* asked once (a round trip); ShapeNotify tells of changes after */
+	if (cw->shaped < 0)
+		cw->shaped = XShapeQueryExtents(dpy, cw->id, &bs, &xbs, &ybs, &wbs, &hbs,
+			&cs, &xcs, &ycs, &wcs, &hcs) && bs;
+	if (!cw->shaped)
 		return;
 	cw->shape = XFixesCreateRegionFromWindow(dpy, cw->id, WindowRegionBounding);
 	XFixesTranslateRegion(dpy, cw->shape, cw->x + cw->bw, cw->y + cw->bw);
@@ -353,6 +378,7 @@ compadd(Window w)
 	cw->visual = wa.visual;
 	cw->depth = wa.depth;
 	cw->opacity = 1.0;
+	cw->shaped = -1;
 	if (!cw->inputonly) {
 		fmt = XRenderFindVisualFormat(dpy, wa.visual);
 		cw->argb = fmt && fmt->type == PictTypeDirect && fmt->direct.alphaMask;
@@ -373,6 +399,8 @@ compfree(CompWin *cw)
 	complastfree(cw);
 	if (cw->shape)
 		XFixesDestroyRegion(dpy, cw->shape);
+	if (cw->under)
+		XFixesDestroyRegion(dpy, cw->under);
 	free(cw);
 }
 
@@ -539,6 +567,8 @@ compinit(void)
 
 	compdirty = XFixesCreateRegion(dpy, NULL, 0);
 	compparts = XFixesCreateRegion(dpy, NULL, 0);
+	comprect = XFixesCreateRegion(dpy, NULL, 0);
+	compleft = XFixesCreateRegion(dpy, NULL, 0);
 	compon = 1;
 	compbackbuffer(DisplayWidth(dpy, screen), DisplayHeight(dpy, screen));
 	comploadroot();
@@ -573,6 +603,8 @@ compcleanup(void)
 	compthumbdst = None;
 	XFixesDestroyRegion(dpy, compdirty);
 	XFixesDestroyRegion(dpy, compparts);
+	XFixesDestroyRegion(dpy, comprect);
+	XFixesDestroyRegion(dpy, compleft);
 	if (comprootpict)
 		XRenderFreePicture(dpy, comprootpict);
 	XRenderFreePicture(dpy, compalphapict);
@@ -710,6 +742,7 @@ compevent(XEvent *ev)
 
 		if (se->kind == ShapeBounding && (cw = compfind(se->window))) {
 			compdirtywin(cw);
+			cw->shaped = se->shaped;
 			compshape(cw);
 			compdirtywin(cw);
 		}
@@ -769,6 +802,7 @@ compevent(XEvent *ev)
 		if (!(cw = compfind(ce->window)))
 			break;
 		compdirtywin(cw);
+		cw->geomfresh = 0; /* the event may be older than what was read */
 		if (cw->w != ce->width || cw->h != ce->height || cw->bw != ce->border_width)
 			compunbind(cw);
 		if (cw->shape)
@@ -831,6 +865,7 @@ compghost(CompWin *cw)
 	g->id = None;
 	g->origin = cw->id;
 	g->damage = None;
+	g->under = None;
 	g->prev = g->next = NULL;
 	g->pixmap = XCreatePixmap(dpy, root, cw->pw, cw->ph, cw->depth);
 	g->picture = XRenderCreatePicture(dpy, g->pixmap, fmt, 0, NULL);
@@ -872,6 +907,7 @@ compfadein(Window w, int resume)
 		cw->h = wa.height;
 		cw->bw = wa.border_width;
 		cw->viewable = 1;
+		cw->geomfresh = 1;
 		compshape(cw);
 	}
 	cw->fresh = 1; /* the layout that follows puts it in place */
@@ -916,6 +952,7 @@ compfadeout(Window w)
 	cw->h = wa.height;
 	cw->bw = wa.border_width;
 	cw->viewable = 1;
+	cw->geomfresh = 1;
 	compshape(cw);
 	if (!compbind(cw))
 		return;
@@ -983,7 +1020,9 @@ comptimeout(void)
 	 * the timeout only covers one that never comes (monitor off) */
 	if (compinflight)
 		return MAX(1, (int)((compsent + COMPSTALL - compnow()) * 1000) + 1);
-	return MAX(1, 1000 / refreshrate);
+	if (COMPTIMED)
+		return MAX(1, (int)((compframe + 1.0 / refreshrate - compnow()) * 1000) + 1);
+	return MAX(1, 1000 / MAX(1, refreshrate));
 }
 
 static void
@@ -1102,7 +1141,6 @@ void
 comppaint(void)
 {
 	CompWin *cw;
-	XserverRegion clip = None;
 	XRenderColor a = { 0, 0, 0, 0 };
 	int op, b = -1, dx, dy, dw, dh, scaled;
 	double now;
@@ -1120,6 +1158,8 @@ comppaint(void)
 	}
 	if (!compdirtyset)
 		return;
+	if (COMPTIMED && now - compframe < 1.0 / refreshrate)
+		return; /* comptimeout() wakes us up for the next frame */
 #ifdef PRESENT
 	if (compvsyncon) {
 		int i;
@@ -1139,14 +1179,14 @@ comppaint(void)
 		}
 	}
 #endif /* PRESENT */
-	XFixesSetPictureClipRegion(dpy, compbackpict, 0, 0, compdirty);
-	if (comprootpict)
-		XRenderComposite(dpy, PictOpSrc, comprootpict, None, compbackpict,
-			0, 0, 0, 0, 0, 0, compw, comph);
-	else
-		XRenderFillRectangle(dpy, PictOpSrc, compbackpict, &compbgcolor,
-			0, 0, compw, comph);
-	for (cw = compbottom; cw; cw = cw->next) {
+	/* Top down, the opaque windows (unscaled, unshaped, not fading, no
+	 * alpha) are painted with what is left of the dirty region and take
+	 * their rectangle out of it: nothing below them is painted there.
+	 * The others keep what was left above them (under) and are blended
+	 * bottom up over the background, which gets what is left at the end. */
+	XFixesCopyRegion(dpy, compleft, compdirty);
+	for (cw = comptop; cw; cw = cw->prev) {
+		cw->blend = 0;
 		if ((!cw->viewable && cw->id) || cw->inputonly || cw->opacity <= 0.0)
 			continue;
 		compdisp(cw, &dx, &dy, &dw, &dh);
@@ -1154,6 +1194,36 @@ comppaint(void)
 			continue;
 		if (!compbind(cw))
 			continue;
+		if (!cw->id || cw->argb || cw->shape || cw->opacity < 1.0
+		|| dw != cw->pw || dh != cw->ph) {
+			if (!cw->under)
+				cw->under = XFixesCreateRegion(dpy, NULL, 0);
+			XFixesCopyRegion(dpy, cw->under, compleft);
+			cw->blend = 1;
+			continue;
+		}
+		XFixesSetPictureClipRegion(dpy, compbackpict, 0, 0, compleft);
+		XRenderComposite(dpy, PictOpSrc, cw->picture, None, compbackpict,
+			0, 0, 0, 0, dx, dy, dw, dh);
+		{
+			XRectangle r = { dx, dy, dw, dh };
+
+			XFixesSetRegion(dpy, comprect, &r, 1);
+			XFixesSubtractRegion(dpy, compleft, compleft, comprect);
+		}
+	}
+	XFixesSetPictureClipRegion(dpy, compbackpict, 0, 0, compleft);
+	if (comprootpict)
+		XRenderComposite(dpy, PictOpSrc, comprootpict, None, compbackpict,
+			0, 0, 0, 0, 0, 0, compw, comph);
+	else
+		XRenderFillRectangle(dpy, PictOpSrc, compbackpict, &compbgcolor,
+			0, 0, compw, comph);
+	for (cw = compbottom; cw; cw = cw->next) {
+		if (!cw->blend)
+			continue;
+		cw->blend = 0;
+		compdisp(cw, &dx, &dy, &dw, &dh);
 		/* sliding: the shape is where the window is, not where it is
 		 * shown (frames are not shaped) */
 		scaled = dw != cw->pw || dh != cw->ph;
@@ -1165,12 +1235,9 @@ comppaint(void)
 
 			XRenderSetPictureTransform(dpy, cw->picture, &xf);
 		}
-		if (cw->shape && !cw->sliding) {
-			if (!clip)
-				clip = XFixesCreateRegion(dpy, NULL, 0);
-			XFixesIntersectRegion(dpy, clip, compdirty, cw->shape);
-			XFixesSetPictureClipRegion(dpy, compbackpict, 0, 0, clip);
-		}
+		if (cw->shape && !cw->sliding)
+			XFixesIntersectRegion(dpy, cw->under, cw->under, cw->shape);
+		XFixesSetPictureClipRegion(dpy, compbackpict, 0, 0, cw->under);
 		op = cw->argb || cw->opacity < 1.0 ? PictOpOver : PictOpSrc;
 		if (cw->opacity < 1.0) {
 			a.alpha = (unsigned short)(cw->opacity * 0xffff);
@@ -1187,11 +1254,9 @@ comppaint(void)
 
 			XRenderSetPictureTransform(dpy, cw->picture, &id);
 		}
-		if (cw->shape && !cw->sliding)
-			XFixesSetPictureClipRegion(dpy, compbackpict, 0, 0, compdirty);
 	}
-	if (clip)
-		XFixesDestroyRegion(dpy, clip);
+	/* as a source below, the back buffer's clip applies too */
+	XFixesSetPictureClipRegion(dpy, compbackpict, 0, 0, compdirty);
 #ifdef PRESENT
 	if (b >= 0) {
 		int i;
@@ -1223,6 +1288,7 @@ comppaint(void)
 	}
 	XFixesSetRegion(dpy, compdirty, NULL, 0);
 	compdirtyset = 0;
+	compframe = now;
 	XFlush(dpy);
 }
 

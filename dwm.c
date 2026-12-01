@@ -77,7 +77,7 @@
 #define PT(T)                   ((unsigned int)seltask * NTAGS + (T)) /* per task x tag index */
 #define MAXTASKS                12
 #define TASKNAMELEN             64
-#define TEXTW(X)                (drw_fontset_getwidth(drw, (X)) + lrpad)
+#define TEXTW(X)                (textwidth(X) + lrpad)
 #define TREE(M)                 ((M)->trees[PT(curtag(M))])
 
 /* restart state (see savestate()) */
@@ -262,6 +262,7 @@ struct Monitor {
 	int barw;
 	int barwx, barwy, barww; /* barwin geometry last set by resizebarwin() */
 	int taskn;
+	int bardirty;          /* drawbarlater(): redraw before waiting */
 	int *taskx;            /* listcap entries */
 	Client **taskclients;
 	int listcap;
@@ -305,6 +306,8 @@ static void detachstack(Client *c);
 static Monitor *dirtomon(int dir);
 static void drawbar(Monitor *m);
 static void drawbars(void);
+static void drawbarlater(Monitor *m);
+static void drawbarsdirty(void);
 static int drawmode(int x);
 static int drawseparator(int x);
 static int drawtag(Monitor *m, unsigned int i, int x, unsigned int occ, unsigned int urg);
@@ -473,7 +476,7 @@ static void updatestatus(void);
 static void updatesystray(void);
 static void updatesystrayicongeom(Client *i, int w, int h);
 static void updatesystrayiconstate(Client *i, XPropertyEvent *ev);
-static void updatetitle(Client *c);
+static int updatetitle(Client *c);
 static void updatewindowtype(Client *c);
 static void updatewmhints(Client *c);
 static void view(const Arg *arg);
@@ -1022,6 +1025,7 @@ buttonpress(XEvent *e)
 	XButtonPressedEvent *ev = &e->xbutton;
 	Node *n, *l;
 
+	drawbarsdirty(); /* barclick() reads what drawbar() leaves */
 	click = ClkRootWin;
 	if (lnactive) {
 		if (ev->window == lnwin) {
@@ -1516,10 +1520,42 @@ dirtomon(int dir)
 	return m;
 }
 
+/* Widths of the strings measured on every bar redraw (tag and task labels,
+ * spaces, separators, titles), per fontset: Xft measures glyph by glyph
+ * and drawbar() asks for the same strings again and again. Direct mapped
+ * by hash; longer strings are measured each time. */
+#define TWSLOTS 256
+#define TWLEN   48
+static struct {
+	const Fnt *fonts;
+	unsigned int hash;
+	int w;
+	char s[TWLEN];
+} twcache[TWSLOTS];
+
 static int
 textwidth(const char *s)
 {
-	return s && *s ? drw_fontset_getwidth(drw, s) : 0;
+	unsigned int h = 2166136261u;
+	const char *p;
+	int w, i;
+
+	if (!s || !*s)
+		return 0;
+	for (p = s; *p; p++)
+		h = (h ^ (unsigned char)*p) * 16777619u; /* FNV-1a */
+	if (p - s >= TWLEN)
+		return drw_fontset_getwidth(drw, s);
+	i = h % TWSLOTS;
+	if (twcache[i].fonts == drw->fonts && twcache[i].hash == h
+	&& !strcmp(twcache[i].s, s))
+		return twcache[i].w;
+	w = drw_fontset_getwidth(drw, s);
+	twcache[i].fonts = drw->fonts;
+	twcache[i].hash = h;
+	twcache[i].w = w;
+	memcpy(twcache[i].s, s, p - s + 1);
+	return w;
 }
 
 static size_t
@@ -1598,7 +1634,8 @@ truncatepx(const char *src, char *dst, size_t dstsz, int maxpx)
 		mid = (lo + hi) / 2;
 		memcpy(candidate, src, bounds[mid]);
 		candidate[bounds[mid]] = '\0';
-		if (textwidth(candidate) + ellw <= maxpx) {
+		/* not textwidth(): the prefixes would only evict its entries */
+		if ((int)drw_fontset_getwidth(drw, candidate) + ellw <= maxpx) {
 			best = bounds[mid];
 			lo = mid + 1;
 		} else
@@ -2198,6 +2235,7 @@ drawbar(Monitor *m)
 	Client *c;
 	Monitor *om;
 
+	m->bardirty = 0;
 	if (!m->showbar)
 		return;
 
@@ -2271,6 +2309,25 @@ drawbar(Monitor *m)
 	drawtasks(m, x, barw);
 
 	drw_map(drw, m->barwin, 0, 0, barw, bh);
+}
+
+/* Redraw m's bar once the queued events are handled: a burst of title,
+ * icon or status changes costs one redraw, not one per event. */
+void
+drawbarlater(Monitor *m)
+{
+	if (m)
+		m->bardirty = 1;
+}
+
+void
+drawbarsdirty(void)
+{
+	Monitor *m;
+
+	for (m = mons; m; m = m->next)
+		if (m->bardirty)
+			drawbar(m);
 }
 
 void
@@ -2821,7 +2878,8 @@ gettextprop(Window w, Atom atom, char *text, unsigned int size)
 void
 grabbuttons(Client *c, int focused)
 {
-	updatenumlockmask();
+	/* numlockmask: read by grabkeys() at startup and on MappingNotify,
+	 * not here (a round trip on every focus change) */
 	{
 		unsigned int i, j;
 		unsigned int modifiers[] = { 0, LockMask, numlockmask, numlockmask|LockMask };
@@ -2886,6 +2944,7 @@ keypress(XEvent *e)
 	KeySym keysym;
 	XKeyEvent *ev;
 
+	drawbarsdirty(); /* bindings may read the bar's layout */
 	if (lnactive) {
 		lnkey(e);
 		return;
@@ -3092,7 +3151,8 @@ mappingnotify(XEvent *e)
 	XMappingEvent *ev = &e->xmapping;
 
 	XRefreshKeyboardMapping(ev);
-	if (ev->request == MappingKeyboard)
+	/* grabkeys() also reads numlockmask again, which grabbuttons() uses */
+	if (ev->request == MappingKeyboard || ev->request == MappingModifier)
 		grabkeys();
 }
 
@@ -3609,7 +3669,7 @@ propertynotify(XEvent *e)
 	else if ((c = wintoclient(ev->window)) && ev->atom == netatom[NetWmIcon]) {
 		updateicon(c); /* deleted: the theme icon, if any */
 		drawclienttitles(c);
-		drawbar(c->mon);
+		drawbarlater(c->mon);
 	}
 	else if (ev->state == PropertyDelete)
 		return; /* ignore */
@@ -3650,16 +3710,18 @@ propertynotify(XEvent *e)
 			drawbars();
 			break;
 		}
-		if (ev->atom == XA_WM_NAME || ev->atom == netatom[NetWMName]) {
-			updatetitle(c);
-			drawbar(c->mon);
+		/* toolkits set WM_NAME and _NET_WM_NAME together: the second
+		 * reads the same title and redraws nothing */
+		if ((ev->atom == XA_WM_NAME || ev->atom == netatom[NetWMName])
+		&& updatetitle(c)) {
+			drawbarlater(c->mon);
 			ovdraw();
 		}
 		if (ev->atom == XA_WM_CLASS) {
 			updateclass(c);
 			updateicon(c);
 			drawclienttitles(c);
-			drawbar(c->mon);
+			drawbarlater(c->mon);
 		}
 		if (ev->atom == netatom[NetWMWindowType])
 			updatewindowtype(c);
@@ -4061,7 +4123,10 @@ resizeclient(Client *c, int x, int y, int w, int h)
 	XMoveResizeWindow(dpy, c->win, 0, th, cw, ch);
 	setframeextents(c->win, c->bw, th, c->extents);
 	configure(c);
-	XSync(dpy, False);
+	/* a drag waits for the server at each step (back-pressure); a layout
+	 * pass does not need a round trip per window */
+	if (mousedrag)
+		XSync(dpy, False);
 	if (c == selmon->sel)
 		outlineupdate();
 }
@@ -4346,6 +4411,7 @@ run(void)
 			handlesignals();
 		if (!running)
 			break;
+		drawbarsdirty();
 		/* everything queued is handled: refresh the overview's
 		 * thumbnails (30 times a second at most), show it, then wait
 		 * for more (or the next frame of a fade) */
@@ -4800,6 +4866,7 @@ setup(void)
 	/* init bars */
 	updatebars();
 	updatestatus();
+	updatesystray(); /* again, now above the bars */
 	/* supporting window for NetWMCheck */
 	vsyncinit();
 	wmcheckwin = XCreateSimpleWindow(dpy, root, 0, 0, 1, 1, 0, 0, 0);
@@ -5725,7 +5792,6 @@ drawdeco(Node *n)
 		XCopyArea(dpy, drw->drawable, n->deco, drw->gc, 0, 0, cw, chh, cx, cy);
 		i++;
 	}
-	XSync(dpy, False);
 }
 
 /* The child whose cell in n's strip holds x,y (strip coordinates). */
@@ -6485,10 +6551,17 @@ updatesizehints(Client *c)
 void
 updatestatus(void)
 {
+	char old[sizeof stext];
+
+	memcpy(old, stext, sizeof old);
 	if (!gettextprop(root, XA_WM_NAME, stext, sizeof(stext)))
 		strcpy(stext, "dwm-"VERSION);
-	drawbar(selmon);
-	updatesystray();
+	if (!strcmp(old, stext)) /* a clock that sets the same text */
+		return;
+	drawbarlater(selmon);
+	/* only a tray left of the status moves with its width */
+	if (systrayonleft)
+		updatesystray();
 }
 
 
@@ -6603,21 +6676,27 @@ updatesystray(void)
 	/* redraw background */
 	XSetForeground(dpy, drw->gc, scheme[SchemeNorm][ColBg].pixel);
 	XFillRectangle(dpy, systray->win, drw->gc, 0, 0, w, bh);
-	XSync(dpy, False);
 }
 
-void
+/* 1 when the title changed (and its title bar was redrawn) */
+int
 updatetitle(Client *c)
 {
+	char old[sizeof c->name];
+
+	memcpy(old, c->name, sizeof old);
 	if (!gettextprop(c->win, netatom[NetWMName], c->name, sizeof c->name))
 		gettextprop(c->win, XA_WM_NAME, c->name, sizeof c->name);
 	if (c->name[0] == '\0') /* hack to mark broken clients */
 		strcpy(c->name, broken);
+	if (!strcmp(old, c->name))
+		return 0;
 	c->taskcap = -1;
 	if (c->title) {
 		drawclienttitles(c);
 		ipcwindowevent(c, "title");
 	}
+	return 1;
 }
 
 void

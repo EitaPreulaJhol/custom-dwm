@@ -32,6 +32,9 @@
  */
 #include <math.h>
 #include <wctype.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif /* __GLIBC__ */
 #ifdef RANDR
 #include <X11/extensions/Xrandr.h>
 #endif /* RANDR */
@@ -199,6 +202,7 @@ static Fnt *lnfonts, *lnsavedfonts;
 static char lnfontkey[256];
 static XImage *lnimg;
 static uint32_t *lnbuf;
+static int lnimgshared;              /* lnimg->data is lnbuf (0x00RRGGBB) */
 static XftColor lnxft[CLast];
 static int lnxftok[CLast];
 static XftColor lnaccentxft;
@@ -1708,7 +1712,8 @@ lnscanapps(void)
 		files = NULL;
 		nfiles = fcap = 0;
 		lncollect(dl[i], dl[i], 0, &files, &nfiles, &fcap);
-		qsort(files, nfiles, sizeof *files, lnfilecmp);
+		if (nfiles) /* qsort(NULL, 0) is undefined */
+			qsort(files, nfiles, sizeof *files, lnfilecmp);
 		for (j = 0; j < nfiles; j++) {
 			for (k = 0; k < nids && strcmp(ids[k], files[j].id); k++);
 			if (k == nids) {
@@ -2107,8 +2112,12 @@ lnloadfonts(void)
 	snprintf(key, sizeof key, "%s|%g|%d", lnc.font, lnc.font_size, lnc.font_weight);
 	if (lnfonts && !strcmp(key, lnfontkey))
 		return;
-	if (lnfonts)
+	if (lnfonts) {
 		drw_fontset_free(lnfonts);
+		/* textwidth() keys its cache by fontset address, which the
+		 * new set may reuse */
+		memset(twcache, 0, sizeof twcache);
+	}
 	snprintf(pat, sizeof pat, "%s:pixelsize=%g:weight=%d", lnc.font,
 		MAX(6.0, lnc.font_size), (int)FcWeightFromOpenType(MAX(100, MIN(1000, lnc.font_weight))));
 	names[n++] = pat;
@@ -2630,6 +2639,18 @@ lncov(double px, double py, double x, double y, double w, double h, double r)
 	return MAX(0.0, MIN(1.0, 0.5 - d));
 }
 
+/* lncov() without the square root where the pixel is fully inside: its
+ * centre half a pixel in from the edges and outside the corner squares
+ * (where lncov() gives exactly 1 as well) */
+static double
+lncovfast(double px, double py, double x, double y, double w, double h, double r)
+{
+	if (px >= x + 0.5 && px <= x + w - 0.5 && py >= y + 0.5 && py <= y + h - 0.5
+	&& ((px >= x + r && px <= x + w - r) || (py >= y + r && py <= y + h - r)))
+		return 1.0;
+	return lncov(px, py, x, y, w, h, r);
+}
+
 static double
 lnradius(double r, double w, double h)
 {
@@ -2647,7 +2668,7 @@ lnfillrounded(double x, double y, double w, double h, double r, LnColor c)
 	r = lnradius(r, w, h);
 	for (py = (int)floor(y); py < (int)ceil(y + h); py++)
 		for (px = (int)floor(x); px < (int)ceil(x + w); px++)
-			lnblend(px, py, c, lncov(px + 0.5, py + 0.5, x, y, w, h, r));
+			lnblend(px, py, c, lncovfast(px + 0.5, py + 0.5, x, y, w, h, r));
 }
 
 /* a border of width bw inside the box (the stroke of the box inset by
@@ -2666,8 +2687,8 @@ lnstrokerounded(double x, double y, double w, double h, double r, double bw, LnC
 	ri = pr > 0 ? MAX(pr - bw / 2, 0.0) : 0.0;
 	for (py = (int)floor(y); py < (int)ceil(y + h); py++)
 		for (px = (int)floor(x); px < (int)ceil(x + w); px++) {
-			cv = lncov(px + 0.5, py + 0.5, x, y, w, h, ro)
-				- lncov(px + 0.5, py + 0.5, x + bw, y + bw, w - 2 * bw, h - 2 * bw, ri);
+			cv = lncovfast(px + 0.5, py + 0.5, x, y, w, h, ro)
+				- lncovfast(px + 0.5, py + 0.5, x + bw, y + bw, w - 2 * bw, h - 2 * bw, ri);
 			lnblend(px, py, c, cv);
 		}
 }
@@ -2796,32 +2817,65 @@ lndrawicon(const uint32_t *px, int x, int y, int size)
 		}
 }
 
-static unsigned long
-lnchan(unsigned int c, unsigned long mask)
-{
-	int shift = 0, bits = 0;
-	unsigned long m = mask;
+/* shift and width of a channel mask of the default visual */
+typedef struct {
+	unsigned long mask;
+	int shift, bits;
+} LnChan;
+static LnChan lnchans[3];
+static int lnchansok;
 
-	if (!m)
+static void
+lnchaninit(void)
+{
+	Visual *v = DefaultVisual(dpy, screen);
+	unsigned long masks[3] = { v->red_mask, v->green_mask, v->blue_mask }, m;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		lnchans[i].mask = m = masks[i];
+		lnchans[i].shift = lnchans[i].bits = 0;
+		while (m && !(m & 1)) {
+			m >>= 1;
+			lnchans[i].shift++;
+		}
+		while (m & 1) {
+			m >>= 1;
+			lnchans[i].bits++;
+		}
+	}
+	lnchansok = 1;
+}
+
+static unsigned long
+lnchan(unsigned int c, const LnChan *ch)
+{
+	if (!ch->mask)
 		return 0;
-	while (!(m & 1)) {
-		m >>= 1;
-		shift++;
-	}
-	while (m & 1) {
-		m >>= 1;
-		bits++;
-	}
-	return ((unsigned long)(bits >= 8 ? c << (bits - 8) : c >> (8 - bits)) << shift) & mask;
+	return ((unsigned long)(ch->bits >= 8 ? c << (ch->bits - 8) : c >> (8 - ch->bits))
+		<< ch->shift) & ch->mask;
 }
 
 static unsigned long
 lnpixel(uint32_t rgb)
 {
-	Visual *v = DefaultVisual(dpy, screen);
+	if (!lnchansok)
+		lnchaninit();
+	return lnchan((rgb >> 16) & 0xff, &lnchans[0]) | lnchan((rgb >> 8) & 0xff, &lnchans[1])
+		| lnchan(rgb & 0xff, &lnchans[2]);
+}
 
-	return lnchan((rgb >> 16) & 0xff, v->red_mask) | lnchan((rgb >> 8) & 0xff, v->green_mask)
-		| lnchan(rgb & 0xff, v->blue_mask);
+/* lnbuf's 0x00RRGGBB words are already the image's pixels: a 32 bpp
+ * x8r8g8b8 visual in the host's byte order (the usual 24-bit TrueColor) */
+static int
+lnnativeimage(const XImage *img)
+{
+	const uint32_t one = 1;
+	int host = *(const unsigned char *)&one ? LSBFirst : MSBFirst;
+
+	return img->bits_per_pixel == 32 && img->byte_order == host
+		&& img->red_mask == 0xff0000 && img->green_mask == 0xff00
+		&& img->blue_mask == 0xff && img->bytes_per_line == lnw * 4;
 }
 
 static XftColor *
@@ -2962,9 +3016,10 @@ lndraw(void)
 	}
 	if (lnc.panel_border_width > 0)
 		lnstrokerounded(0, 0, lnw, lnh, 0, lnc.panel_border_width, lnc.col[CPanelBorder]);
-	for (y = 0; y < lnh; y++)
-		for (i = 0; i < lnw; i++)
-			XPutPixel(lnimg, i, y, lnpixel(lnbuf[y * lnw + i]));
+	if (!lnimgshared)
+		for (y = 0; y < lnh; y++)
+			for (i = 0; i < lnw; i++)
+				XPutPixel(lnimg, i, y, lnpixel(lnbuf[y * lnw + i]));
 	XPutImage(dpy, drw->drawable, drw->gc, lnimg, 0, 0, 0, 0, lnw, lnh);
 
 	/* text */
@@ -3171,9 +3226,12 @@ lnfreestate(void)
 	free(lnbuf);
 	lnbuf = NULL;
 	if (lnimg) {
+		if (lnimgshared)
+			lnimg->data = NULL; /* lnbuf, freed above */
 		XDestroyImage(lnimg);
 		lnimg = NULL;
 	}
+	lnimgshared = 0;
 	lnfreecolors();
 }
 
@@ -3235,7 +3293,12 @@ lnopen(const LnConf *c, int ipcfd)
 	lnbuf = ecalloc((size_t)lnw * lnh, sizeof *lnbuf);
 	lnimg = XCreateImage(dpy, DefaultVisual(dpy, screen), DefaultDepth(dpy, screen),
 		ZPixmap, 0, NULL, lnw, lnh, 32, 0);
-	lnimg->data = ecalloc((size_t)lnimg->bytes_per_line, lnh);
+	/* the image shows lnbuf as it is when the formats agree: no second
+	 * buffer and no conversion pixel by pixel */
+	if ((lnimgshared = lnnativeimage(lnimg)))
+		lnimg->data = (char *)lnbuf;
+	else
+		lnimg->data = ecalloc((size_t)lnimg->bytes_per_line, lnh);
 	lnloadfonts();
 	lnlineh = ceil(MAX(6.0, lnc.font_size) * 1.35);
 	lnaccent = lntaskcolor();
@@ -3513,6 +3576,11 @@ lnclose(int outcome, const char *text, const char *err)
 	lnwarnings[0] = '\0';
 	lnfreev(argv);
 	lnfreestate();
+#ifdef __GLIBC__
+	/* the entries and items of the scan are gone: give their pages back
+	 * instead of keeping them in the heap until the next opening */
+	malloc_trim(0);
+#endif /* __GLIBC__ */
 }
 
 static void
