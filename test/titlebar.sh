@@ -160,8 +160,8 @@ check "tabbed: the tab follows the focus" "$CW $CW" "$(striptab)"
 check "tabbed: the lines follow the focus" "1:$((CW - 2)) $((2 * CW + 1)):$((SW - 2 * CW - 2))" "$(striplines)"
 # a click on a line focuses that tab's window
 SX=$(strip "Absolute upper-left X:")
-# the line: 2px, 2px above the 2px outline at the bottom of the strip
-xdotool mousemove --sync $((SX + 10)) $(($(stripy) + TH - 5)) click 1
+# the line: 2px, right on top of the 2px outline at the bottom of the strip
+xdotool mousemove --sync $((SX + 10)) $(($(stripy) + TH - 3)) click 1
 sleep 0.3
 xdotool mousemove 683 600
 check "click on the first line: its tab focused" "0 $CW" "$(striptab)"
