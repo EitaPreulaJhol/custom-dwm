@@ -5636,8 +5636,8 @@ decocell(Node *n, int i, int k, int *x, int *y, int *w, int *h)
 }
 
 /* showtitlebar 0, tabbed: the line that stands for an inactive tab, along
- * the bottom of the tab's cell i of k, 2px above the focus outline (drawn
- * over the strip's bottom) and 1px short of each side so that neighbouring
+ * the bottom of the tab's cell i of k, right on top of the focus outline
+ * (drawn over the strip's bottom) and 1px short of each side so that neighbouring
  * tabs stay apart; 0 when the cell is too small for it. */
 #define TABLINEH 2
 static int
@@ -5646,7 +5646,7 @@ tabline(Node *n, int i, int k, XRectangle *r)
 	int x, y, w, h;
 
 	decocell(n, i, k, &x, &y, &w, &h);
-	y = h - TABLINEH - (int)outlinepx - 2;
+	y = h - TABLINEH - (int)outlinepx;
 	if (w < 3 || y < 0)
 		return 0;
 	r->x = x + 1;
