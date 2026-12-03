@@ -5513,14 +5513,14 @@ treelayout(Monitor *m, Node *n, int x, int y, int w, int h)
 
 /* showtitlebar 0: the stacked/tabbed container whose strip is shown on m,
  * the innermost one holding the focused window (none when m does not have
- * the focus or that window is not tiled). */
+ * the focus or that window is not tiled, and never with notabstrip). */
 static Node *
 stripowner(Monitor *m)
 {
 	Client *c = m->sel;
 	Node *p;
 
-	if (showtitlebar || m != selmon || !c || c->isfloating || c->isfullscreen
+	if (showtitlebar || notabstrip || m != selmon || !c || c->isfloating || c->isfullscreen
 	|| !ISVISIBLE(c))
 		return NULL;
 	for (p = leafof(TREE(m), c); p && (p = p->parent); )

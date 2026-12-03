@@ -13,7 +13,8 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   frame, so transparency survives. `showtitlebar = 0` in `config.h` hides
   the title bar of every window (move with `Mod`+drag); a stacked/tabbed
   container then shows its strip only while it holds the focused window, as
-  one line with that window's icon and title.
+  one line with that window's icon and title; with `notabstrip = 1` as well,
+  not even that strip is shown, so no window has any title line.
 - **Built-in compositor and animations** - dwm composites the screen itself
   (XComposite, XDamage, XRender; no picom needed): a window fades in when it
   opens and out when it closes, in `fadeduration` seconds (0.25, `config.h`),
