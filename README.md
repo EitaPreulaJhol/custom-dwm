@@ -48,10 +48,54 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   `Mod+arrows` focus and `Mod+Shift+arrows` move through the tree like i3
   (move into the neighbouring container, out of the current one, or turn the
   workspace when there is nothing that way); focus wraps at the edges. The
-  tree is kept across restarts.
+  tree is kept across restarts. `Mod+a` (i3's `focus parent`) gives the
+  focus to the container of the focused window, outlined as a whole, and
+  again to its container; `Mod+q`, `Mod+Shift+arrows`, `Mod+Shift+1..0`,
+  moving to a task and the layout keys then act on all of it (closed,
+  moved, or sent to another workspace as it is). `Mod+Shift+a`
+  (`focus child`) goes back down.
+- **Mouse resizing of tiled windows** - `Mod+Button3` on a tiled window
+  drags the borders nearest to the pointer: the border with the neighbour in
+  the nearest container split that way follows the pointer, the two sides
+  share the room and the rest keep theirs (i3). `Button1` on the desktop
+  between two tiled windows drags that gap; the pointer shows a double arrow
+  over it.
 - **Bar and taskbar** - 10 tags with the orange active frame, occupied dot,
   clock, 16px tray; taskbar items show real icons, titles, and an orange frame
   on the focused window.
+- **Status blocks** - `statusblocks` in `config.h` puts blocks left of the
+  clock: built in (`blockbattery`: the batteries' charge, `+` while
+  charging, nothing without one; `blocknet`: the first interface that is up,
+  wireless with its link quality, read from `/sys` and `/proc`, no process)
+  or the first line a command prints (`dwm-volume`: the volume through
+  `wpctl`, or `pactl`), each refreshed every `interval` seconds; commands run
+  in the background, so a slow one never holds the bar up. A click runs the
+  block's click command with `$BUTTON` set (volume: left mutes, right opens
+  pavucontrol, the wheel changes it) and refreshes it; `dwm-msg block
+  refresh NAME` refreshes one at once (for volume keys). Empty blocks are not
+  drawn.
+- **Window menu** - `Button3` on a taskbar entry, a title bar or a tab, or
+  `Alt+Space` for the focused window: Minimize, Floating, Sticky and
+  Fullscreen (checked when on), a row of tags and a row of tasks to send the
+  window to, and Close. Arrows and `Return`, or a click; `Escape` or a click
+  elsewhere closes it.
+- **Sticky windows** - `Mod+p` (or a client's `_NET_WM_STATE_STICKY`)
+  floats the window on every tag and task of its monitor; after a tag switch
+  it only gets the focus when nothing else can. `Mod+p` again leaves it on
+  the workspace shown. Kept across restarts.
+- **Swallowing** - a window started from a terminal (`swallowterms` in
+  `config.h`; its `_NET_WM_PID` descends from the terminal's) takes the
+  terminal's place, which is hidden until the window closes and then comes
+  back there with the focus, also across restarts. `noswallow` lists classes
+  that never swallow; floating windows don't unless `swallowfloating`.
+- **Edge snapping** - a floating window dropped with the pointer on a
+  screen edge fills that half of the work area, a quarter near a corner, all
+  of it on the top edge (an outline shows where while dragging); dragged
+  away it gets its size back, under the pointer (`edgesnap`).
+- **Docks** - windows of type `_NET_WM_WINDOW_TYPE_DOCK` (polybar, plank)
+  are not framed or tiled; their `_NET_WM_STRUT_PARTIAL` (or `_NET_WM_STRUT`)
+  is kept out of the work area of the monitors it reaches, and the bar moves
+  inside what is left.
 - **Minimize** - the taskbar works like Windows': a click on the focused
   window's entry minimizes it (its entry is dimmed, the layout goes on
   without it), a click on a minimized entry restores it exactly as it was
@@ -90,7 +134,10 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   place, those of tags not on screen as they last looked (`ovthumbs` in
   `config.h`). The arrows move, `Return` or a
   click goes there, `1..0` go to that tag of the selected task, `Escape` or
-  `Mod+o` closes it.
+  `Mod+o` closes it. Typing searches every window (title, class, instance,
+  task; fuzzy, best first): the cells keep the matches, the last line lists
+  them, the arrows pick one and `Return` goes there; `Escape` clears the
+  search.
 - **Launcher** - `Mod+d` opens launcher-rs, built in (`launcher.c`, no
   external process): a strip over the top edge with a prompt, the query and
   a row of the `.desktop` applications of the XDG data directories, with
@@ -119,7 +166,8 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   and title. `Tab` (`Shift+Tab` back, or the arrows) moves, releasing `Alt`
   or `Return` goes to the selected window (its task and tag, restored if
   minimized), `Escape` cancels. A quick `Alt+Tab` goes straight to the
-  previous window.
+  previous window. Typing with `Alt` still held keeps the windows that
+  match, best first.
 - **Saved layouts** - `dwm-msg layout save NAME` keeps the tree of the
   workspace on screen in `~/.dwm/layouts/NAME`, with each window's class,
   instance and command line; `dwm-msg layout load NAME` puts it back (into
@@ -143,7 +191,8 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   `config.h` to disable it), `resize grow width`, ...) and
   `subscribe focus tag task window tree mode` for a stream of events.
   Layouts and rules: `layout save|load|delete NAME`, `get_layouts`,
-  `rule add ...`, `rule del N`, `get_rules`.
+  `rule add ...`, `rule del N`, `get_rules`. Also `focus parent|child`,
+  `sticky`, `menu`, `get_blocks` and `block refresh NAME|all`.
   `dwm-msg` is the client (`dwm-msg get_tree`, `dwm-msg subscribe focus`);
   see `dwm-msg(1)`.
 - **Gaps and sizes** - uniform 10px inner and outer gaps. Each container
@@ -184,10 +233,9 @@ the focus.
 - **Session** - `integration/` has autostart, the clock, in-place restart, the
   exit confirmation, and the xsession selector.
 
-Known gaps: the focus is always on a window (no i3 `focus parent` to act on
-a whole container); resizing tiled windows with the mouse floats them
-instead of moving the border between them; compressed `.svgz` icons and SVG
-features nanosvg does not render (text, filters) are not shown.
+Known gaps: a focused container cannot float (`Mod+space` floats its
+window); compressed `.svgz` icons and SVG features nanosvg does not render
+(text, filters) are not shown.
 
 ## Build and install
 
@@ -269,6 +317,9 @@ keeps crashing) and logs its errors to `~/.dwm/dwm.log`. `dwm-restart` and
 | `Mod+h` / `Mod+v` | split h / split v |
 | `Mod+s` / `Mod+w` / `Mod+e` | container stacked / tabbed / toggle split |
 | `Mod+u` | focus the urgent window (any task or tag) |
+| `Mod+a` / `Mod+Shift+a` | focus parent / focus child |
+| `Mod+p` | sticky on / off |
+| `Alt+Space` | window menu of the focused window |
 | `Mod+o` | task overview |
 | `Mod+space` / `Mod+Shift+space` | toggle floating / focus the other |
 | `Mod+Shift+f` | fullscreen |
@@ -286,8 +337,11 @@ keeps crashing) and logs its errors to `~/.dwm/dwm.log`. `dwm-restart` and
 | title `Button1` | focus; drag a floating window |
 | `Mod`+title `Button1` | drag a tiled window onto another to swap them, or move a floating one |
 | title `Button2` | toggle floating |
-| title `Button3` | resize |
+| title `Button3`, taskbar entry `Button3`, tab `Button3` | window menu |
 | border `Button3` / `Mod`+border `Button1/3` | resize / move or resize |
+| `Mod+Button3` on a window | resize (a tiled one: the borders with its neighbours) |
+| `Button1` on the gap between tiled windows | drag the gap |
+| `Mod+Button1` (or title) drag of a floating window to a screen edge | half, quarter or whole work area |
 
 In resize mode use the arrows or `j/k/l/;` (shrink/grow width and height, as
 in i3: a tiled window's branch gets 2 percentage points more or less of the
@@ -337,7 +391,12 @@ covers the EWMH/Motif support, ARGB frames, drag-to-swap,
 container tree (split, stacked/tabbed strips, toggle split, focus and move
 through the tree, resize, restart, empty containers); `test/ipc.sh` covers
 the IPC socket and `dwm-msg`, the urgent task label with `Mod+u`, and the
-overview.
+overview; `test/treeresize.sh` covers resizing tiled windows and
+their gaps with the mouse and focus parent/child; `test/sticky.sh` sticky
+windows, edge snapping and docks; `test/swallow.sh` swallowing (on a copy
+built with its test terminal); `test/menu.sh` the window menu and searching
+in the overview and Alt+Tab; `test/blocks.sh` the status blocks (on a copy
+pointed at a fake `/sys`).
 
 The audit job (`test/audit.sh`) checks the sources and scripts for network
 and telemetry primitives, unexpected `exec` callers, URLs, zero-width
@@ -350,8 +409,9 @@ the hashes, so the same checkout must produce the same bytes.
 |---|---|
 | `config.h` | the deployed configuration |
 | `ipc.c` | the IPC socket (included by `dwm.c`) |
+| `menu.c`, `search.c`, `status.c` | window menu, window search, status blocks (included by `dwm.c`) |
 | `dwm-msg.c` | the IPC client |
 | `nanosvg/` | bundled SVG parser and rasterizer (zlib license) |
 | `patches/` | upstream patches applied verbatim (`systray`) |
-| `integration/` | session wrapper, autostart, clock, restart/exit |
+| `integration/` | session wrapper, autostart, clock, volume block, restart/exit |
 | `test/` | Docker/Xvfb harness and helpers |

@@ -13,7 +13,7 @@ FAILS=0
 pass() { echo "PASS $*" >>"$OUT"; }
 fail() { echo "FAIL $*" >>"$OUT"; FAILS=$((FAILS + 1)); }
 
-SRC="dwm.c ipc.c layouts.c alttab.c comp.c launcher.c icontheme.c drw.c util.c dwm-msg.c transient.c config.h"
+SRC="dwm.c ipc.c layouts.c alttab.c comp.c launcher.c menu.c search.c status.c icontheme.c drw.c util.c dwm-msg.c transient.c config.h"
 SCRIPTS=$(find test integration -type f -name '*.sh' ! -name audit.sh)
 SCRIPTS="$SCRIPTS .github/workflows/tests.yml"
 

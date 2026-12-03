@@ -63,10 +63,10 @@
 #define CLEANMASK(mask)         (mask & ~(numlockmask|LockMask) & (ShiftMask|ControlMask|Mod1Mask|Mod2Mask|Mod3Mask|Mod4Mask|Mod5Mask))
 #define INTERSECT(x,y,w,h,m)    (MAX(0, MIN((x)+(w),(m)->wx+(m)->ww) - MAX((x),(m)->wx)) \
                                * MAX(0, MIN((y)+(h),(m)->wy+(m)->wh) - MAX((y),(m)->wy)))
-/* ONVIEW: on the viewed tags of the active task (listed in the taskbar);
- * ISVISIBLE: also not minimized, i.e. shown, tiled and focusable */
-#define ONVIEW(C)               ((cleaningup || (C)->task == seltask) \
-                               && ((C)->tags & (C)->mon->tagset[(C)->mon->seltags]))
+/* ONVIEW: on the viewed tags of the active task, or sticky (listed in the
+ * taskbar); ISVISIBLE: also not minimized, i.e. shown, tiled and focusable */
+#define ONVIEW(C)               ((C)->issticky || ((cleaningup || (C)->task == seltask) \
+                               && ((C)->tags & (C)->mon->tagset[(C)->mon->seltags])))
 #define ISVISIBLE(C)            (ONVIEW(C) && (cleaningup || !(C)->minimized))
 #define MOUSEMASK               (BUTTONMASK|PointerMotionMask)
 #define VSYNCTIMEOUT            100 /* ms without a vblank before a drag stops waiting */
@@ -79,6 +79,8 @@
 #define TASKNAMELEN             64
 #define TEXTW(X)                (textwidth(X) + lrpad)
 #define TREE(M)                 ((M)->trees[PT(curtag(M))])
+#define MAXBLOCKS               16 /* status blocks (statusblocks[] in config.h) */
+#define WINNOMATCH              (-(1 << 30)) /* winscore(): no match (launcher's LNNOMATCH) */
 
 /* restart state (see savestate()) */
 #define STATEMAGIC1             0x64776d31L /* "dwm1": before tasks */
@@ -117,7 +119,7 @@
 #define XEMBED_EMBEDDED_VERSION (VERSION_MAJOR << 16) | VERSION_MINOR
 
 /* enums */
-enum { CurNormal, CurResize, CurMove, CurLast }; /* cursor */
+enum { CurNormal, CurResize, CurMove, CurResizeH, CurResizeV, CurLast }; /* cursor */
 enum { SchemeNorm, SchemeSel, SchemeUrg, SchemeTagEmpty, SchemeTagOcc,
        SchemeSeparator, SchemeAccent, SchemeTask, SchemeTaskSel, SchemeTaskUrg,
        SchemeIcon, SchemeDot }; /* color schemes */
@@ -129,11 +131,12 @@ enum { NetSupported, NetWMName, NetWMState, NetWMCheck,
        NetCloseWindow, NetWMMoveResize, NetFrameExtents, NetRequestFrameExtents,
        NetWMStateDemandsAttention, NetWMWindowTypeUtility, NetWMWindowTypeSplash,
        NetWMWindowTypeToolbar, NetWMWindowTypeNotification, NetWMStateHidden,
-       NetLast }; /* EWMH atoms */
-enum { DwmClientState, DwmState, DwmTree, MotifWMHints, DwmLast }; /* non-EWMH atoms */
+       NetWMStateSticky, NetWMWindowTypeDock, NetWMStrut, NetWMStrutPartial,
+       NetWMPid, NetLast }; /* EWMH atoms */
+enum { DwmClientState, DwmState, DwmTree, MotifWMHints, DwmSwallowed, DwmLast }; /* non-EWMH atoms */
 enum { Manager, Xembed, XembedInfo, XLast }; /* Xembed atoms */
 enum { WMProtocols, WMDelete, WMState, WMTakeFocus, WMChangeState, WMLast }; /* default atoms */
-enum { ClkTaskCell, ClkTagBar, ClkTaskBar, ClkStatusText, ClkClientWin, ClkBorder, ClkTitleBar, ClkTab, ClkRootWin, ClkLast }; /* clicks */
+enum { ClkTaskCell, ClkTagBar, ClkTaskBar, ClkStatusText, ClkStatusBlock, ClkClientWin, ClkBorder, ClkTitleBar, ClkTab, ClkRootWin, ClkLast }; /* clicks */
 enum { ModeNormal, ModeResize, ModeMove }; /* binding modes */
 enum { DirLeft, DirDown, DirUp, DirRight }; /* directions */
 enum { SplitH, SplitV, Stacked, Tabbed }; /* container layouts */
@@ -172,6 +175,12 @@ struct Client {
 	int task; /* index in tasknames */
 	int minimized; /* hidden from its tags until restored (taskbar) */
 	int isfixed, isfloating, isurgent, neverfocus, oldstate, isfullscreen;
+	int issticky; /* floating, shown on every tag and task of its monitor */
+	/* dropped on a screen edge (edge snapping): the floating geometry
+	 * it had before, given back when it is dragged away */
+	int snapped, snapx, snapy, snapw, snaph;
+	pid_t pid; /* _NET_WM_PID, 0 when unknown */
+	Client *swallowing; /* the terminal hidden while this window takes its place */
 	int mapped; /* frame currently mapped by showhide() */
 	int intab; /* tiled in a stacked/tabbed container: no own title bar */
 	int tabhidden; /* tiled behind another tab of such a container */
@@ -263,6 +272,9 @@ struct Monitor {
 	int barwx, barwy, barww; /* barwin geometry last set by resizebarwin() */
 	int taskn;
 	int bardirty;          /* drawbarlater(): redraw before waiting */
+	int blockx[MAXBLOCKS + 1]; /* status blocks drawn, left edges (status.c) */
+	int blockidx[MAXBLOCKS]; /* ... and which block each one is */
+	int blockn;
 	int *taskx;            /* listcap entries */
 	Client **taskclients;
 	int listcap;
@@ -281,6 +293,15 @@ typedef struct {
 	Window win;
 	Client *icons;
 } Systray;
+
+/* a status block (statusblocks[] in config.h, status.c) */
+typedef struct {
+	const char *name;                     /* for dwm-msg block refresh */
+	void (*func)(char *out, size_t size); /* built in, or NULL */
+	const char *const *cmd;               /* else the first line this prints */
+	int interval;                         /* seconds between refreshes, 0: on demand */
+	const char *const *click;             /* run on a click, $BUTTON set; NULL: none */
+} StatusBlock;
 
 /* function declarations */
 static void applyrules(Client *c);
@@ -418,6 +439,7 @@ static void ovclose(void);
 static void ovdraw(void);
 static void ovdrawthumbs(void);
 static void ovkey(XEvent *e);
+static void ovfilter(void);
 /* IPC (ipc.c) */
 static int ipcfds(fd_set *fds, int maxfd);
 static void ipchandle(fd_set *fds);
@@ -521,6 +543,62 @@ static void taskinsert(int pos);
 static void taskremove(int pos);
 static void updatedesktops(void);
 static void viewtask(const Arg *arg);
+/* resize tiled windows with the mouse, the gaps between them too */
+static void gapresize(const Arg *arg);
+static void treedrag(Client *c, Node **pair);
+static int treeedge(Node *n, int split, int fwd, Node **pair);
+static int treegapat(Node *n, int x, int y, Node **pair);
+/* i3 focus parent / focus child */
+static void focusparent(const Arg *arg);
+static void focuschild(const Arg *arg);
+static Node *selcont(void);
+static void contsend(Node *n, int task, unsigned int tagmask);
+/* sticky windows */
+static void togglesticky(const Arg *arg);
+static void setsticky(Client *c, int sticky);
+/* docks and their struts (_NET_WM_STRUT_PARTIAL) */
+static int isdock(Window w);
+static void dockadd(Window w);
+static int dockremove(Window w);
+static void dockstrut(Window w);
+static void applystruts(Monitor *m);
+/* floating windows dropped on a screen edge */
+static int snaptarget(Client *c, int px, int py, int *x, int *y, int *w, int *h);
+static void snapshow(int x, int y, int w, int h);
+static void snaphide(void);
+/* a terminal swallowed by the window it started */
+static Client *swallowterm(Client *c);
+static void swallow(Client *t, Client *c);
+static void unswallow(Client *c);
+static Client *wintoswallowed(Window w, Client **by);
+static void swallowgone(Client *c, int destroyed);
+static void swallowrestore(void);
+static pid_t winpid(Window w);
+static Client *mnclient(void);
+static void taskmenu(const Arg *arg);
+static void tabmenu(const Arg *arg);
+/* window menu (menu.c) */
+static void winmenu(const Arg *arg);
+static void mnclick(XButtonPressedEvent *ev);
+static void mnmotion(XMotionEvent *ev);
+static void mnclose(void);
+static void mndraw(void);
+static void mnkey(XEvent *e);
+/* searching windows (search.c) */
+static int winscore(Client *c, const char *q);
+static int querykey(XKeyEvent *ev, char *q, size_t size);
+/* status blocks (status.c) */
+static int blockfds(fd_set *fds, int maxfd);
+static void blockhandle(fd_set *fds);
+static int blocktimeout(void);
+static int drawblocks(Monitor *m, int right);
+static void blockclicked(int i, unsigned int button);
+static void blockbattery(char *out, size_t size);
+static void blocknet(char *out, size_t size);
+static const char *blockrefresh(const char *name);
+static void blocksetup(void);
+static void blockcleanup(void);
+static int spawnpipe(char *const argv[], const char *button, int *fd);
 
 /* variables */
 static Systray *systray = NULL;
@@ -557,6 +635,7 @@ static int stateready;     /* scan() finished: state may be saved */
 static int mousedrag;      /* a mouse move/resize loop runs: no animation */
 static int layoutpass;     /* arrange() runs: frames it moves slide */
 static int thumbsdirty;    /* a window's image changed: redraw thumbnails */
+static int viewswitch;     /* focus() after a tag switch: sticky windows last */
 /* the compositor animates what dwm shows and hides (not while adopting
  * windows, cleaning up or following the pointer) */
 #define ANIMATE                 (compon && stateready && !cleaningup && !mousedrag)
@@ -613,12 +692,31 @@ static int ovactive, ovtask, ovtag, ovx, ovy, ovw, ovh;
 static int ovlw, ovcw, ovicons; /* label column, cell width, icons per cell */
 static int ovthh;               /* thumbnail height under each cell, 0: none */
 static double ovthumbsdrawn;    /* nowms() of the last thumbnail redraw */
+static char ovquery[64];        /* overview search, "" when not searching */
+static Client **ovmatch;        /* the windows matching it, best first */
+static int ovmatchn, ovmatchcap, ovmsel;
 /* task colour picker (taskcolorpick()) */
 static Window cpwin;
 static int cpactive, cptask, cpsel, cpx, cpy, cpw, cph;
 static char cpbuf[7];  /* hex digits typed */
 static Clr *cppal;     /* taskpalette[], allocated on first use */
 static unsigned long outlinepixel; /* current background of outlinewin */
+/* focus parent: the container that has the focus instead of selmon->sel,
+ * NULL when the window itself has it (see selcont()) */
+static Node *selnode;
+/* docks (panels with struts): not managed, their struts shrink the work area */
+typedef struct {
+	Window win;
+	long strut[12]; /* _NET_WM_STRUT_PARTIAL: left right top bottom, then ranges */
+} Dock;
+static Dock *docks;
+static int ndocks;
+/* edge snapping: preview of where a dragged floating window would go */
+static Window snapwin;
+static int snapmapped;
+/* window menu (menu.c) */
+static int mnactive;
+static Window mnwin;
 
 /* configuration, allows nested code to access above variables */
 #include "config.h"
@@ -761,13 +859,16 @@ updatemotifhints(Client *c)
 	XFree(p);
 }
 
-/* _NET_WM_STATE as dwm maintains it: fullscreen and demands-attention. */
+/* _NET_WM_STATE as dwm maintains it: sticky, hidden, fullscreen and
+ * demands-attention. */
 static void
 updatenetstate(Client *c)
 {
-	Atom st[3];
+	Atom st[4];
 	int n = 0;
 
+	if (c->issticky)
+		st[n++] = netatom[NetWMStateSticky];
 	if (c->minimized)
 		st[n++] = netatom[NetWMStateHidden];
 	if (c->isfullscreen)
@@ -776,6 +877,26 @@ updatenetstate(Client *c)
 		st[n++] = netatom[NetWMStateDemandsAttention];
 	XChangeProperty(dpy, c->win, netatom[NetWMState], XA_ATOM, 32,
 		PropModeReplace, (unsigned char *)st, n);
+}
+
+/* Whether w's _NET_WM_STATE lists the atom a. */
+static int
+hasnetstate(Window w, Atom a)
+{
+	Atom type, *st;
+	int format, found = 0;
+	unsigned long n, after, i;
+	unsigned char *p = NULL;
+
+	if (XGetWindowProperty(dpy, w, netatom[NetWMState], 0, 32, False, XA_ATOM,
+		&type, &format, &n, &after, &p) != Success || !p)
+		return 0;
+	st = (Atom *)p;
+	if (format == 32)
+		for (i = 0; i < n && !found; i++)
+			found = st[i] == a;
+	XFree(p);
+	return found;
 }
 
 static void
@@ -1010,6 +1131,11 @@ barclick(Monitor *m, int x, Arg *arg)
 			arg->i = (int)i;
 			return ClkTaskBar;
 		}
+	for (i = 0; i < (unsigned int)m->blockn; i++)
+		if (x >= m->blockx[i] && x < m->blockx[i + 1]) {
+			arg->i = m->blockidx[i];
+			return ClkStatusBlock;
+		}
 	if (m->statusx >= 0 && x >= m->statusx && x < m->barw)
 		return ClkStatusText;
 	return ClkRootWin;
@@ -1027,6 +1153,14 @@ buttonpress(XEvent *e)
 
 	drawbarsdirty(); /* barclick() reads what drawbar() leaves */
 	click = ClkRootWin;
+	if (mnactive) {
+		/* a click outside the window menu only closes it */
+		if (ev->window == mnwin)
+			mnclick(ev);
+		else
+			mnclose();
+		return;
+	}
 	if (lnactive) {
 		if (ev->window == lnwin) {
 			lnclick(ev);
@@ -1058,6 +1192,10 @@ buttonpress(XEvent *e)
 	}
 	if (ev->window == selmon->barwin) {
 		click = barclick(selmon, ev->x, &arg);
+		if (click == ClkStatusBlock) {
+			blockclicked(arg.i, ev->button);
+			return;
+		}
 	} else if ((n = wintodeco(ev->window, NULL))) {
 		/* a title in a stacked/tabbed strip: that child's focused window */
 		if ((n = decochild(n, ev->x, ev->y)) && (l = nodefocusleaf(n)) && l->c) {
@@ -1119,6 +1257,13 @@ cleanup(void)
 	}
 
 	lncleanup();
+	blockcleanup();
+	mnclose();
+	if (mnwin)
+		XDestroyWindow(dpy, mnwin);
+	if (snapwin)
+		XDestroyWindow(dpy, snapwin);
+	free(docks);
 	ovclose();
 	if (ovwin)
 		XDestroyWindow(dpy, ovwin);
@@ -1303,6 +1448,9 @@ clientmessage(XEvent *e)
 	if (cme->message_type == netatom[NetWMState]) {
 		Atom a1 = (Atom)cme->data.l[1], a2 = (Atom)cme->data.l[2];
 
+		if (a1 == netatom[NetWMStateSticky] || a2 == netatom[NetWMStateSticky])
+			setsticky(c, cme->data.l[0] == 1
+				|| (cme->data.l[0] == 2 && !c->issticky));
 		if (a1 == netatom[NetWMStateHidden] || a2 == netatom[NetWMStateHidden])
 			setminimized(c, cme->data.l[0] == 1
 				|| (cme->data.l[0] == 2 && !c->minimized));
@@ -1473,6 +1621,14 @@ destroynotify(XEvent *e)
 	Client *c;
 	XDestroyWindowEvent *ev = &e->xdestroywindow;
 
+	Client *by;
+
+	if (dockremove(ev->window))
+		return;
+	if ((c = wintoswallowed(ev->window, &by))) {
+		swallowgone(by, 1);
+		return;
+	}
 	if ((c = wintoclient(ev->window)) && ev->window == c->win)
 		unmanage(c, 1);
 	else if ((c = wintosystrayicon(ev->window))) {
@@ -2230,7 +2386,7 @@ draw:
 void
 drawbar(Monitor *m)
 {
-	int x, tw = 0, traysw = 0, barw;
+	int x, tw = 0, traysw = 0, barw, right;
 	unsigned int i, occ = 0, urg = 0, taskocc[MAXTASKS] = {0};
 	Client *c;
 	Monitor *om;
@@ -2268,8 +2424,11 @@ drawbar(Monitor *m)
 			urg |= c->tags;
 	}
 
-	/* Status text (date), left of the systray, drawn first so tags can
-	 * overdraw it, exactly like stock dwm. */
+	/* Status text (date), left of the systray, and the status blocks
+	 * left of it, drawn first so tags can overdraw them, like stock dwm;
+	 * the taskbar ends before them. */
+	m->blockn = 0;
+	right = barw;
 	if (m == selmon) {
 		tw = textwidth(stext);
 		x = barw - tw - 4;
@@ -2278,6 +2437,9 @@ drawbar(Monitor *m)
 		drw_setscheme(drw, scheme[SchemeNorm]);
 		drw_text(drw, x, 0, tw + 8, bh, 0, stext, 0);
 		m->statusx = x;
+		right = drawblocks(m, x);
+		if (m->blockn)
+			right -= 6;
 	}
 
 	x = 0;
@@ -2306,7 +2468,7 @@ drawbar(Monitor *m)
 		x = drawmode(x);
 	x = drawseparator(x);
 
-	drawtasks(m, x, barw);
+	drawtasks(m, x, right);
 
 	drw_map(drw, m->barwin, 0, 0, barw, bh);
 }
@@ -2352,7 +2514,9 @@ expose(XEvent *e)
 
 	if (ev->count != 0)
 		return;
-	if (lnactive && ev->window == lnwin)
+	if (mnactive && ev->window == mnwin)
+		mndraw();
+	else if (lnactive && ev->window == lnwin)
 		lndraw();
 	else if (ovactive && ev->window == ovwin)
 		ovdraw();
@@ -2374,8 +2538,16 @@ focus(Client *c)
 {
 	Monitor *m;
 
-	if (!c || !ISVISIBLE(c))
-		for (c = selmon->stack; c && !ISVISIBLE(c); c = c->snext);
+	if (!c || !ISVISIBLE(c)) {
+		/* a sticky window follows every tag: after a tag or task
+		 * switch it takes the focus only when nothing else can */
+		for (c = selmon->stack; c && (!ISVISIBLE(c) || (viewswitch && c->issticky));
+		     c = c->snext);
+		if (!c)
+			for (c = selmon->stack; c && !ISVISIBLE(c); c = c->snext);
+	}
+	if (c != selmon->sel)
+		selnode = NULL; /* focus parent ends with the window */
 	if (selmon->sel && selmon->sel != c)
 		unfocus(selmon->sel, 0);
 	if (c) {
@@ -2434,7 +2606,7 @@ focusdir(const Arg *arg)
 	if (!selmon->sel)
 		return;
 	if (!selmon->sel->isfloating) {
-		if (!(l = leafof(TREE(selmon), selmon->sel)))
+		if (!(l = selcont()) && !(l = leafof(TREE(selmon), selmon->sel)))
 			return;
 		if (!(n = nodeneighbour(l, arg->i, 1)) || !(l = nodefocusleaf(n)) || !l->c)
 			return;
@@ -2748,6 +2920,7 @@ floatnatural(Client *c)
 	Monitor *m = c->mon;
 	int x, y, w = c->natw, h = c->nath;
 
+	c->snapped = 0;
 	if (w <= 0 || h <= 0) {
 		w = c->w;
 		h = c->h;
@@ -2945,6 +3118,10 @@ keypress(XEvent *e)
 	XKeyEvent *ev;
 
 	drawbarsdirty(); /* bindings may read the bar's layout */
+	if (mnactive) {
+		mnkey(e);
+		return;
+	}
 	if (lnactive) {
 		lnkey(e);
 		return;
@@ -2991,13 +3168,31 @@ closeclient(Client *c)
 void
 killclient(const Arg *arg)
 {
+	Node *n, *t;
+
+	/* focus parent: every window of the container */
+	if ((n = selcont())) {
+		for (t = n; t; ) {
+			if (t->leaf && t->c)
+				closeclient(t->c);
+			/* preorder walk inside n */
+			if (t->first)
+				t = t->first;
+			else {
+				while (t != n && !t->next)
+					t = t->parent;
+				t = t == n ? NULL : t->next;
+			}
+		}
+		return;
+	}
 	closeclient(selmon->sel);
 }
 
 void
 manage(Window w, XWindowAttributes *wa, int adopt)
 {
-	Client *c, *t = NULL;
+	Client *c, *t = NULL, *term = NULL;
 	Window trans = None;
 	XSetWindowAttributes fwa, twa;
 	int th, depth = DefaultDepth(dpy, screen);
@@ -3015,6 +3210,7 @@ manage(Window w, XWindowAttributes *wa, int adopt)
 	updatetitle(c);
 	updateclass(c);
 	updateicon(c);
+	c->pid = winpid(w);
 	if (XGetTransientForHint(dpy, w, &trans) && (t = wintoclient(trans))) {
 		c->mon = t->mon;
 		c->tags = t->tags;
@@ -3043,6 +3239,15 @@ manage(Window w, XWindowAttributes *wa, int adopt)
 		c->isfloating = st[2] ? 1 : 0;
 		c->task = st[5] >= 0 && st[5] < ntasks ? (int)st[5] : 0;
 		c->minimized = st[6] ? 1 : 0;
+	}
+	/* sticky (EWMH, also kept across a restart): floating on every tag */
+	if (hasnetstate(w, netatom[NetWMStateSticky]))
+		c->issticky = c->isfloating = 1;
+	/* started from a terminal: it takes the terminal's place */
+	if (!adopt && trans == None && (term = swallowterm(c))) {
+		c->mon = term->mon;
+		c->tags = term->tags;
+		c->task = term->task;
 	}
 	updatemotifhints(c);
 	updatesizehints(c);
@@ -3132,6 +3337,8 @@ manage(Window w, XWindowAttributes *wa, int adopt)
 	if (c->mon == selmon)
 		unfocus(selmon->sel, 0);
 	c->mon->sel = c;
+	if (term)
+		swallow(term, c);
 
 	XMapWindow(dpy, c->win);
 	if (c->th > 0 && !c->isfullscreen) {
@@ -3171,7 +3378,11 @@ maprequest(XEvent *e)
 
 	if (!XGetWindowAttributes(dpy, ev->window, &wa) || wa.override_redirect)
 		return;
-	if (!wintoclient(ev->window))
+	if (wintoclient(ev->window))
+		return;
+	if (isdock(ev->window))
+		dockadd(ev->window); /* a panel: not managed */
+	else
 		manage(ev->window, &wa, 0);
 }
 
@@ -3182,6 +3393,14 @@ motionnotify(XEvent *e)
 	Monitor *m;
 	XMotionEvent *ev = &e->xmotion;
 
+	static int rootcur = CurNormal;
+	Node *pair[4] = { NULL };
+	int cur;
+
+	if (mnactive && ev->window == mnwin) {
+		mnmotion(ev);
+		return;
+	}
 	if (ev->window != root)
 		return;
 	if ((m = recttomon(ev->x_root, ev->y_root, 1, 1)) != mon && mon) {
@@ -3190,6 +3409,13 @@ motionnotify(XEvent *e)
 		focus(NULL);
 	}
 	mon = m;
+	/* over a gap between tiled windows: the arrow of gapresize() */
+	cur = !treegapat(TREE(m), ev->x_root, ev->y_root, pair) ? CurNormal
+		: pair[0] ? CurResizeH : CurResizeV;
+	if (cur != rootcur) {
+		XDefineCursor(dpy, root, cursor[cur]->cursor);
+		rootcur = cur;
+	}
 }
 
 /* Swap two nodes in the tiling order list. */
@@ -3313,6 +3539,7 @@ void
 dragmove(Client *c)
 {
 	int x, y, ocx, ocy, nx, ny, px = 0, py = 0, pending = 0, tiled;
+	int snapped = 0, sx = 0, sy = 0, sw2 = 0, sh2 = 0;
 	Client *t;
 	Monitor *m;
 	XEvent ev;
@@ -3362,8 +3589,22 @@ dragmove(Client *c)
 		}
 		if (pending) {
 			pending = 0;
+			/* dragged out of an edge snap: back to the size it had,
+			 * the pointer at the same place across it */
+			if (c->snapped) {
+				c->snapped = 0;
+				ocx = x - (x - c->x) * c->snapw / MAX(1, c->w);
+				ocy = c->y;
+				if (y - ocy >= c->snaph)
+					ocy = y - c->snaph / 2;
+				resizeclient(c, ocx, ocy, c->snapw, c->snaph);
+			}
 			nx = ocx + (px - x);
 			ny = ocy + (py - y);
+			if ((snapped = snaptarget(c, px, py, &sx, &sy, &sw2, &sh2)))
+				snapshow(sx, sy, sw2, sh2);
+			else
+				snaphide();
 			if (abs(selmon->wx - nx) < snap)
 				nx = selmon->wx;
 			else if (abs((selmon->wx + selmon->ww) - (nx + WIDTH(c))) < snap)
@@ -3377,6 +3618,18 @@ dragmove(Client *c)
 	} while (ev.type != ButtonRelease);
 	XUngrabPointer(dpy, CurrentTime);
 	mousedrag = 0;
+	snaphide();
+	if (snapped && !tiled && c->isfloating && !c->isfullscreen) {
+		/* dropped on an edge: half, quarter or the whole work area */
+		c->snapx = c->x;
+		c->snapy = c->y;
+		c->snapw = c->w;
+		c->snaph = c->h;
+		c->snapped = 1;
+		layoutpass++; /* slides there */
+		resizeclient(c, sx, sy, sw2, sh2);
+		layoutpass--;
+	}
 	if (tiled) {
 		x = ev.xbutton.x_root;
 		y = ev.xbutton.y_root;
@@ -3395,6 +3648,109 @@ dragmove(Client *c)
 		selmon = m;
 		focus(NULL);
 	}
+}
+
+/* ---- edge snapping ------------------------------------------------------ */
+
+/* Where a floating window dragged with the pointer at px,py would go when
+ * dropped: the pointer on a screen edge gives that half of the work area,
+ * near a corner a quarter, on the top edge all of it (inside the outer
+ * gaps). 0 when it is not on an edge (or edgesnap is off). */
+static int
+snaptarget(Client *c, int px, int py, int *x, int *y, int *w, int *h)
+{
+	Monitor *m = recttomon(px, py, 1, 1);
+	int zone = MAX(1, edgesnap), corner = 3 * titleheight;
+	int col, row, nearl, nearr, neart, nearb, ax, ay, aw, ah, hw, hh;
+
+	if (!edgesnap || !c->isfloating || c->isfullscreen)
+		return 0;
+	nearl = px < m->mx + corner;
+	nearr = px >= m->mx + m->mw - corner;
+	neart = py < m->my + corner;
+	nearb = py >= m->my + m->mh - corner;
+	/* col, row: -1 left/top half, 1 right/bottom half, 0 all of it */
+	if (px < m->mx + zone || px >= m->mx + m->mw - zone) {
+		col = px < m->mx + zone ? -1 : 1;
+		row = neart ? -1 : nearb ? 1 : 0;
+	} else if (py < m->my + zone) {
+		row = nearl || nearr ? -1 : 0;
+		col = nearl ? -1 : nearr ? 1 : 0;
+	} else if (py >= m->my + m->mh - zone && (nearl || nearr)) {
+		row = 1;
+		col = nearl ? -1 : 1;
+	} else
+		return 0;
+	ax = m->wx + gappo;
+	ay = m->wy + gappo;
+	aw = m->ww - 2 * gappo;
+	ah = m->wh - 2 * gappo;
+	hw = (aw - gappx) / 2;
+	hh = (ah - gappx) / 2;
+	*x = col > 0 ? ax + aw - hw : ax;
+	*w = col ? hw : aw;
+	*y = row > 0 ? ay + ah - hh : ay;
+	*h = row ? hh : ah;
+	return *w > 0 && *h > 0;
+}
+
+/* The preview of an edge snap: an outline in the accent colour (the
+ * focused window's task colour), input-transparent like the focus one. */
+static void
+snapshow(int x, int y, int w, int h)
+{
+	static int sx, sy, sw, sh;
+	XSetWindowAttributes swa;
+	XRectangle r[4];
+	int t = 3;
+	unsigned long px = taskpixel(selmon->sel ? selmon->sel->task : seltask,
+		scheme[SchemeAccent][ColFg].pixel);
+
+	if (!snapwin) {
+		swa.override_redirect = True;
+		swa.background_pixel = px;
+		swa.border_pixel = 0;
+		swa.event_mask = NoEventMask;
+		snapwin = XCreateWindow(dpy, root, x, y, w, h, 0, CopyFromParent,
+			InputOutput, CopyFromParent,
+			CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWEventMask, &swa);
+		XShapeCombineRectangles(dpy, snapwin, ShapeInput, 0, 0, NULL, 0,
+			ShapeSet, Unsorted);
+		XStoreName(dpy, snapwin, "dwm-snap");
+	}
+	if (snapmapped && x == sx && y == sy && w == sw && h == sh)
+		return;
+	XSetWindowBackground(dpy, snapwin, px);
+	XMoveResizeWindow(dpy, snapwin, x, y, w, h);
+	r[0] = (XRectangle){ 0, 0, w, t };
+	r[1] = (XRectangle){ 0, h - t, w, t };
+	r[2] = (XRectangle){ 0, 0, t, h };
+	r[3] = (XRectangle){ w - t, 0, t, h };
+	XShapeCombineRectangles(dpy, snapwin, ShapeBounding, 0, 0, r, 4,
+		ShapeSet, Unsorted);
+	XClearWindow(dpy, snapwin);
+	if (!snapmapped) {
+		XMapRaised(dpy, snapwin);
+		snapmapped = 1;
+		if (compon && stateready)
+			compfadein(snapwin, 1);
+	} else
+		XRaiseWindow(dpy, snapwin);
+	sx = x;
+	sy = y;
+	sw = w;
+	sh = h;
+}
+
+static void
+snaphide(void)
+{
+	if (!snapmapped)
+		return;
+	if (compon && stateready)
+		compfadeout(snapwin);
+	XUnmapWindow(dpy, snapwin);
+	snapmapped = 0;
 }
 
 void
@@ -3499,6 +3855,14 @@ outlinebox(Client *c, int *x, int *y, int *w, int *h, XRectangle *tab)
 	Node *l, *p, *ch;
 	int k = 0, i = 0, cw;
 
+	if ((p = selcont())) {
+		/* focus parent: around the container */
+		*x = p->x;
+		*y = p->y;
+		*w = p->w;
+		*h = p->h;
+		return 0;
+	}
 	*x = c->x;
 	*y = c->y;
 	*w = c->w;
@@ -3666,6 +4030,9 @@ propertynotify(XEvent *e)
 
 	if ((ev->window == root) && (ev->atom == XA_WM_NAME))
 		updatestatus();
+	else if ((ev->atom == netatom[NetWMStrutPartial] || ev->atom == netatom[NetWMStrut])
+	&& dockremove(ev->window))
+		dockadd(ev->window); /* its struts changed */
 	else if ((c = wintoclient(ev->window)) && ev->atom == netatom[NetWmIcon]) {
 		updateicon(c); /* deleted: the theme icon, if any */
 		drawclienttitles(c);
@@ -3768,13 +4135,15 @@ setclientprops(Client *c, long order)
 	st[4] = order;
 	st[5] = c->task;
 	st[6] = c->minimized;
+	/* sticky changes only _NET_WM_DESKTOP: rewrite both */
+	st[3] = c->issticky ? 1001 : 1000;
 	if (c->statevalid && !memcmp(st, c->savedstate, sizeof st))
 		return;
 	memcpy(c->savedstate, st, sizeof st);
 	c->statevalid = 1;
 	XChangeProperty(dpy, c->win, dwmatom[DwmClientState], XA_CARDINAL, 32,
 		PropModeReplace, (unsigned char *)st, CLIENTSTATE);
-	desk = (c->tags & TAGMASK) == TAGMASK ? 0xFFFFFFFFL
+	desk = (c->tags & TAGMASK) == TAGMASK || c->issticky ? 0xFFFFFFFFL
 		: (long)(c->task * NTAGS + ffs((int)c->tags) - 1);
 	XChangeProperty(dpy, c->win, netatom[NetWMDesktop], XA_CARDINAL, 32,
 		PropModeReplace, (unsigned char *)&desk, 1);
@@ -4165,6 +4534,7 @@ dragresize(Client *c, int anchor)
 		return;
 	if (c->isfullscreen) /* no support resizing fullscreen windows by mouse */
 		return;
+	c->snapped = 0; /* resized: its size is its own now */
 	restack(selmon);
 	ocx = c->x;
 	ocy = c->y;
@@ -4194,6 +4564,29 @@ dragresize(Client *c, int anchor)
 	} else {
 		anchor = (x < ocx + ocw / 2 ? RLeft : RRight)
 			| (y < ocy + och / 2 ? RTop : RBottom);
+	}
+
+	/* A tiled window keeps tiling: the dragged edges are the borders
+	 * between its branch and the neighbours in the nearest containers
+	 * split that way (i3), which move with the pointer. */
+	if (!c->isfloating) {
+		Node *l = leafof(TREE(c->mon), c), *pair[4] = { NULL };
+
+		if (!l)
+			return;
+		if (anchor & (RLeft | RRight))
+			treeedge(l, SplitH, (anchor & RRight) != 0, pair);
+		if (anchor & (RTop | RBottom))
+			treeedge(l, SplitV, (anchor & RBottom) != 0, pair + 2);
+		if (!pair[0] && !pair[2])
+			return;
+		if (!given) {
+			nx = !pair[0] ? x : anchor & RLeft ? ocx : ocx + ocw - 1;
+			ny = !pair[2] ? y : anchor & RTop ? ocy : ocy + och - 1;
+			XWarpPointer(dpy, None, root, 0, 0, 0, 0, nx, ny);
+		}
+		treedrag(c, pair);
+		return;
 	}
 
 	if (XGrabPointer(dpy, root, False, MOUSEMASK, GrabModeAsync, GrabModeAsync,
@@ -4285,15 +4678,7 @@ dragresize(Client *c, int anchor)
 					ny = ocy + och - (2 * c->bw + c->th + 1);
 				nh = 2 * c->bw + c->th + 1;
 			}
-			if (!c->isfloating
-			&& (abs(nw - c->w) > snap || abs(nh - c->h) > snap)) {
-				/* Drag-to-float keeps the current cell; the explicit
-				 * Mod+Space toggle is what restores natural size. */
-				c->isfloating = 1;
-				arrange(c->mon);
-			}
-			if (c->isfloating)
-				resize(c, nx, ny, nw, nh, 1);
+			resize(c, nx, ny, nw, nh, 1);
 		}
 	} while (ev.type != ButtonRelease);
 	XUngrabPointer(dpy, CurrentTime);
@@ -4390,7 +4775,7 @@ run(void)
 	XEvent ev;
 	fd_set fds;
 	char buf[64];
-	int xfd = ConnectionNumber(dpy), maxfd, ms, thumbwait;
+	int xfd = ConnectionNumber(dpy), maxfd, ms, thumbwait, bms;
 	struct timeval tv;
 
 	/* main event loop */
@@ -4428,17 +4813,21 @@ run(void)
 		ms = comptimeout();
 		if (thumbwait > 0 && (ms < 0 || thumbwait < ms))
 			ms = thumbwait;
+		if ((bms = blocktimeout()) >= 0 && (ms < 0 || bms < ms))
+			ms = bms;
 		tv.tv_sec = ms / 1000;
 		tv.tv_usec = (ms % 1000) * 1000;
 		FD_ZERO(&fds);
 		FD_SET(xfd, &fds);
 		if (sigpipe[0] != -1)
 			FD_SET(sigpipe[0], &fds);
-		if (select(ipcfds(&fds, maxfd) + 1, &fds, NULL, NULL, ms >= 0 ? &tv : NULL) == -1) {
+		if (select(blockfds(&fds, ipcfds(&fds, maxfd)) + 1, &fds, NULL, NULL,
+			ms >= 0 ? &tv : NULL) == -1) {
 			if (errno == EINTR)
 				continue;
 			die("dwm: select:");
 		}
+		blockhandle(&fds); /* status blocks: output, and those due */
 		if (sigpipe[0] != -1 && FD_ISSET(sigpipe[0], &fds))
 			while (read(sigpipe[0], buf, sizeof buf) > 0);
 		/* commands may queue X events: the loop reads them before the
@@ -4464,6 +4853,10 @@ scan(void)
 			if (!XGetWindowAttributes(dpy, wins[i], &wa)
 			|| wa.override_redirect || XGetTransientForHint(dpy, wins[i], &d1))
 				continue;
+			if (wa.map_state == IsViewable && isdock(wins[i])) {
+				dockadd(wins[i]);
+				continue;
+			}
 			/* A previous reparenting WM may leave a NormalState client
 			 * unmapped when its frame was destroyed (dwm restart). Manage
 			 * it so it gets a frame/title and is mapped again. */
@@ -4841,6 +5234,12 @@ setup(void)
 	netatom[NetWMWindowTypeSplash] = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_SPLASH", False);
 	netatom[NetWMWindowTypeToolbar] = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_TOOLBAR", False);
 	netatom[NetWMWindowTypeNotification] = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_NOTIFICATION", False);
+	netatom[NetWMStateSticky] = XInternAtom(dpy, "_NET_WM_STATE_STICKY", False);
+	netatom[NetWMWindowTypeDock] = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DOCK", False);
+	netatom[NetWMStrut] = XInternAtom(dpy, "_NET_WM_STRUT", False);
+	netatom[NetWMStrutPartial] = XInternAtom(dpy, "_NET_WM_STRUT_PARTIAL", False);
+	netatom[NetWMPid] = XInternAtom(dpy, "_NET_WM_PID", False);
+	dwmatom[DwmSwallowed] = XInternAtom(dpy, "_DWM_SWALLOWED", False);
 	dwmatom[MotifWMHints] = XInternAtom(dpy, "_MOTIF_WM_HINTS", False);
 	dwmatom[DwmClientState] = XInternAtom(dpy, "_DWM_CLIENT_STATE", False);
 	dwmatom[DwmState] = XInternAtom(dpy, "_DWM_STATE", False);
@@ -4852,6 +5251,8 @@ setup(void)
 	cursor[CurNormal] = drw_cur_create(drw, XC_left_ptr);
 	cursor[CurResize] = drw_cur_create(drw, XC_sizing);
 	cursor[CurMove] = drw_cur_create(drw, XC_fleur);
+	cursor[CurResizeH] = drw_cur_create(drw, XC_sb_h_double_arrow);
+	cursor[CurResizeV] = drw_cur_create(drw, XC_sb_v_double_arrow);
 	/* init appearance */
 	scheme = ecalloc(LENGTH(colors), sizeof(Clr *));
 	for (i = 0; i < LENGTH(colors); i++)
@@ -5001,6 +5402,60 @@ spawn(const Arg *arg)
 	}
 }
 
+/* Run argv detached (status blocks): stdin on /dev/null, $BUTTON set when
+ * button is given, stdout into a non-blocking pipe whose read end goes to
+ * *fd, or to /dev/null when fd is NULL. Its pid, -1 when it could not
+ * start. */
+static int
+spawnpipe(char *const argv[], const char *button, int *fd)
+{
+	struct sigaction sa;
+	pid_t pid;
+	int p[2] = { -1, -1 }, null;
+
+	if (fd && pipe(p) < 0)
+		return -1;
+	if ((pid = fork()) == -1) {
+		if (fd) {
+			close(p[0]);
+			close(p[1]);
+		}
+		return -1;
+	}
+	if (pid == 0) {
+		if (dpy)
+			close(ConnectionNumber(dpy));
+		setsid();
+		sigemptyset(&sa.sa_mask);
+		sa.sa_flags = 0;
+		sa.sa_handler = SIG_DFL;
+		sigaction(SIGCHLD, &sa, NULL);
+		if ((null = open("/dev/null", O_RDWR)) >= 0) {
+			dup2(null, 0);
+			if (!fd)
+				dup2(null, 1);
+		}
+		if (fd) {
+			dup2(p[1], 1);
+			close(p[0]);
+			close(p[1]);
+		}
+		if (null > 2)
+			close(null);
+		if (button)
+			setenv("BUTTON", button, 1);
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	if (fd) {
+		close(p[1]);
+		fcntl(p[0], F_SETFD, FD_CLOEXEC);
+		fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
+		*fd = p[0];
+	}
+	return pid;
+}
+
 /* Run argv detached (its own session), in dir when given, with stdin,
  * stdout and stderr on /dev/null (the launcher). -1 and err when it could
  * not run: the child reports a failed exec through a close-on-exec pipe. */
@@ -5061,7 +5516,14 @@ spawnargv(char **argv, const char *dir, char *err, size_t errsz)
 void
 tag(const Arg *arg)
 {
+	Node *n;
+
+	if (selmon->sel && arg->ui & TAGMASK && (n = selcont())) {
+		contsend(n, seltask, arg->ui & TAGMASK);
+		return;
+	}
 	if (selmon->sel && arg->ui & TAGMASK) {
+		setsticky(selmon->sel, 0);
 		selmon->sel->tags = arg->ui & TAGMASK;
 		focus(NULL);
 		arrange(selmon);
@@ -5123,6 +5585,8 @@ nodefree(Node *n)
 	for (m = mons; m; m = m->next)
 		if (m->stripnode == n)
 			m->stripnode = NULL;
+	if (selnode == n)
+		selnode = NULL;
 	free(n);
 }
 
@@ -5897,8 +6361,11 @@ void
 treemove(Client *c, int dir)
 {
 	Monitor *m = c->mon;
-	Node *root = TREE(m), *l = leafof(root, c), *p, *s, *t, *n, *k;
+	Node *root = TREE(m), *l, *p, *s, *t, *n, *k;
 	int fwd = dir == DirRight || dir == DirDown, horiz = dirhoriz(dir);
+
+	/* focus parent: the container moves, with everything in it */
+	l = c == selmon->sel && selcont() ? selnode : leafof(root, c);
 
 	if (!l)
 		return;
@@ -6008,6 +6475,8 @@ layouttarget(void)
 {
 	Node *l;
 
+	if ((l = selcont()))
+		return l; /* focus parent: that container */
 	if (selmon->sel && !selmon->sel->isfloating
 	&& (l = leafof(TREE(selmon), selmon->sel)))
 		return l->parent;
@@ -6040,6 +6509,250 @@ togglesplit(const Arg *arg)
 		p->layout = p->lastsplit;
 	p->lastsplit = p->layout;
 	arrange(selmon);
+}
+
+/* ---- i3 focus parent / focus child ------------------------------------- */
+
+/* The container that has the focus (focus parent), or NULL when the
+ * focused window itself has it. selnode is only taken while it is still
+ * an ancestor of the focused tiled window (never the workspace itself). */
+static Node *
+selcont(void)
+{
+	Client *c = selmon ? selmon->sel : NULL;
+	Node *n;
+
+	if (!selnode)
+		return NULL;
+	if (c && !c->isfloating && !c->isfullscreen)
+		for (n = leafof(TREE(selmon), c); n && n->parent; n = n->parent)
+			if (n == selnode)
+				return n;
+	selnode = NULL;
+	return NULL;
+}
+
+/* After the focus moved between levels: outline, strips, IPC. */
+static void
+focuslevel(void)
+{
+	outlineupdate();
+	drawbars();
+	ipcstatechanged(0);
+}
+
+/* i3 "focus parent": the container of the focused window (or of the
+ * focused container) gets the focus; moving, closing or sending it to a
+ * tag or task then acts on all of it. The workspace itself is not taken. */
+void
+focusparent(const Arg *arg)
+{
+	Client *c = selmon->sel;
+	Node *n;
+
+	(void)arg;
+	if (!c || c->isfloating || c->isfullscreen)
+		return;
+	if (!(n = selcont()) && !(n = leafof(TREE(selmon), c)))
+		return;
+	if (!n->parent || !n->parent->parent)
+		return;
+	selnode = n->parent;
+	focuslevel();
+}
+
+/* i3 "focus child": one level down the focus path, to the window. */
+void
+focuschild(const Arg *arg)
+{
+	Node *n, *cur;
+
+	(void)arg;
+	if (!(cur = selcont()))
+		return;
+	for (n = leafof(TREE(selmon), selmon->sel); n && n->parent != cur; n = n->parent);
+	selnode = n && !n->leaf ? n : NULL;
+	focuslevel();
+}
+
+/* Send the container n of the shown workspace to tag `tags` of task
+ * `task`, as it is (i3 "move container to workspace"). */
+void
+contsend(Node *n, int task, unsigned int tagmask)
+{
+	Monitor *m = selmon;
+	Node *p = n->parent, *dst, *t;
+	unsigned int tag = (unsigned int)ffs((int)(tagmask & TAGMASK)) - 1;
+
+	if (!(tagmask & TAGMASK) || task < 0 || task >= ntasks
+	|| (dst = m->trees[task * NTAGS + tag]) == TREE(m))
+		return;
+	nodeunlink(n);
+	nodeprune(p);
+	for (t = n; t; t = nodewalk(t))
+		if (t->leaf && t->c) {
+			setsticky(t->c, 0);
+			t->c->tags = 1u << tag;
+			t->c->task = task;
+		}
+	n->fact = dst->first ? nodemeanfact(dst) : 1.0;
+	nodeinsert(dst, n, NULL);
+	selnode = NULL;
+	focus(NULL);
+	arrange(m);
+}
+
+/* ---- resizing tiled windows with the mouse ---------------------------- */
+
+#define TREEDRAGMIN 40 /* px a branch keeps at least while its border is dragged */
+
+/* The border of n's branch on side fwd (right/bottom, else left/top) in
+ * the nearest container split along `split` with a window that way: the
+ * two branches on either side of it, first one first, into pair[0..1]. */
+static int
+treeedge(Node *n, int split, int fwd, Node **pair)
+{
+	Node *s;
+
+	for (; n->parent; n = n->parent) {
+		if (n->parent->layout != split || !(s = nodepresentsibling(n, fwd)))
+			continue;
+		pair[0] = fwd ? n : s;
+		pair[1] = fwd ? s : n;
+		return 1;
+	}
+	return 0;
+}
+
+/* The gap under the root position x,y in the tree n lays out: the two
+ * branches on either side of it, the innermost ones, into pair[0..1] for a
+ * gap between columns (SplitH) or pair[2..3] between rows (SplitV). */
+static int
+treegapat(Node *n, int x, int y, Node **pair)
+{
+	Node *ch, *next;
+	int horiz;
+
+	while (n && !n->leaf && n->present
+	&& x >= n->x && x < n->x + n->w && y >= n->y && y < n->y + n->h) {
+		if (n->layout == Stacked || n->layout == Tabbed) {
+			n = nodeshown(n);
+			continue;
+		}
+		horiz = n->layout == SplitH;
+		for (ch = n->first; ch; ch = ch->next) {
+			if (!ch->present)
+				continue;
+			if (x >= ch->x && x < ch->x + ch->w && y >= ch->y && y < ch->y + ch->h)
+				break;
+			if (!(next = nodepresentsibling(ch, 1)))
+				continue;
+			if (horiz ? x >= ch->x + ch->w && x < next->x
+			          : y >= ch->y + ch->h && y < next->y) {
+				pair[horiz ? 0 : 2] = ch;
+				pair[horiz ? 1 : 3] = next;
+				return 1;
+			}
+		}
+		n = ch;
+	}
+	return 0;
+}
+
+/* Drag the borders of pair (see dragresize(), gapresize()): each one
+ * follows the pointer, the two branches beside it share their room as it
+ * goes and the rest of the container keeps its size. c picks the monitor
+ * the drag is paced to. */
+static void
+treedrag(Client *c, Node **pair)
+{
+	Monitor *m = c->mon;
+	XEvent ev;
+	int px = 0, py = 0, pending = 0, i, pos, total, sz, start[2] = { 0 }, end[2] = { 0 };
+	float facts[2] = { 0 };
+	int cur = pair[0] && pair[2] ? CurResize : pair[0] ? CurResizeH : CurResizeV;
+	Node *a, *b;
+
+	for (i = 0; i < 2; i++) {
+		if (!(a = pair[2 * i]))
+			continue;
+		b = pair[2 * i + 1];
+		start[i] = i ? a->y : a->x;
+		end[i] = i ? b->y + b->h : b->x + b->w;
+		facts[i] = a->fact + b->fact;
+	}
+	if (XGrabPointer(dpy, root, False, MOUSEMASK, GrabModeAsync, GrabModeAsync,
+		None, cursor[cur]->cursor, CurrentTime) != GrabSuccess)
+		return;
+	if (!buttonheld()) {
+		XUngrabPointer(dpy, CurrentTime);
+		return;
+	}
+	vsyncreset();
+	mousedrag = 1;
+	do {
+		compifevent(&ev, dragpred);
+		if (compdragevent(&ev, 1))
+			continue;
+		switch (ev.type) {
+		case ConfigureRequest:
+		case Expose:
+		case MapRequest:
+			handler[ev.type](&ev);
+			continue;
+		case MotionNotify:
+			px = ev.xmotion.x_root;
+			py = ev.xmotion.y_root;
+			pending = 1;
+			if (vsyncdefer(c, ev.xmotion.time))
+				continue;
+			break;
+		case GenericEvent:
+			if (!vsyncdone(&ev))
+				continue;
+			break;
+		case ButtonRelease:
+			break;
+		default:
+			continue;
+		}
+		if (!pending)
+			continue;
+		pending = 0;
+		for (i = 0; i < 2; i++) {
+			if (!(a = pair[2 * i]))
+				continue;
+			b = pair[2 * i + 1];
+			total = end[i] - start[i] - gappx;
+			if (total < 2 * TREEDRAGMIN || facts[i] <= 0)
+				continue;
+			pos = i ? py : px;
+			sz = pos - start[i] - gappx / 2;
+			sz = MAX(TREEDRAGMIN, MIN(total - TREEDRAGMIN, sz));
+			a->fact = facts[i] * sz / total;
+			b->fact = facts[i] - a->fact;
+		}
+		arrange(m);
+	} while (ev.type != ButtonRelease);
+	XUngrabPointer(dpy, CurrentTime);
+	mousedrag = 0;
+	arrange(m);
+}
+
+/* Button1 on the desktop between two tiled windows: drag that gap. */
+void
+gapresize(const Arg *arg)
+{
+	Node *pair[4] = { NULL }, *l;
+	int x, y;
+
+	(void)arg;
+	if (!getrootptr(&x, &y) || !treegapat(TREE(selmon), x, y, pair))
+		return;
+	l = nodefocusleaf(pair[0] ? pair[0] : pair[2]);
+	if (!l || !l->c)
+		return;
+	treedrag(l->c, pair);
 }
 
 /* _DWM_TREE: every non-empty workspace tree, so a restart (or a crash)
@@ -6244,15 +6957,53 @@ togglefloating(const Arg *arg)
 		return;
 	if (selmon->sel->isfullscreen) /* no support for fullscreen windows */
 		return;
+	selnode = NULL;
+	/* only floating windows are sticky */
+	if (selmon->sel->isfloating && !selmon->sel->isfixed)
+		setsticky(selmon->sel, 0);
 	selmon->sel->isfloating = !selmon->sel->isfloating || selmon->sel->isfixed;
 	if (selmon->sel->isfloating)
 		floatnatural(selmon->sel);
 	arrange(selmon);
 }
 
+/* Pin the focused window on every tag and task of its monitor (floating
+ * it), or unpin it onto the workspace shown. */
+void
+togglesticky(const Arg *arg)
+{
+	(void)arg;
+	if (selmon->sel)
+		setsticky(selmon->sel, !selmon->sel->issticky);
+}
+
+void
+setsticky(Client *c, int sticky)
+{
+	sticky = sticky ? 1 : 0;
+	if (c->issticky == sticky)
+		return;
+	if (sticky && !c->isfloating && !c->isfullscreen) {
+		if (c == selmon->sel)
+			selnode = NULL;
+		c->isfloating = 1;
+		floatnatural(c);
+	}
+	c->issticky = sticky;
+	if (!sticky && !ONVIEW(c) && c->mon) {
+		/* left on the workspace where it is seen */
+		c->task = seltask;
+		c->tags = c->mon->tagset[c->mon->seltags];
+	}
+	updatenetstate(c);
+	arrange(c->mon);
+	drawbars();
+}
+
 void
 togglefullscr(const Arg *arg)
 {
+	selnode = NULL;
 	if (selmon->sel)
 		setfullscreen(selmon->sel, !selmon->sel->isfullscreen);
 }
@@ -6276,17 +7027,27 @@ unmanage(Client *c, int destroyed)
 {
 	Monitor *m = c->mon;
 	Window frame = c->frame;
+	Client *back = c->swallowing;
+	int hadfocus = c == selmon->sel;
 
 	if (!cleaningup) {
 		ipcwindowevent(c, "close");
 		if (c->mapped)
 			compfadeout(frame);
 	}
+	if (c == mnclient())
+		mnclose();
+	/* a swallowed terminal comes back in its place */
+	unswallow(c);
+	if (!destroyed && !cleaningup)
+		XDeleteProperty(dpy, c->win, dwmatom[DwmSwallowed]);
 	treeforget(c);
 	detach(c);
 	detachstack(c);
 	if (m->sel == c)
 		m->sel = NULL;
+	if (ovactive && ovquery[0])
+		ovfilter(); /* the overview's search must not keep it */
 	if (!destroyed) {
 		int rx, ry;
 		Window child;
@@ -6319,7 +7080,7 @@ unmanage(Client *c, int destroyed)
 		XFreeColormap(dpy, c->cmap);
 	freeicon(c);
 	free(c);
-	focus(NULL);
+	focus(hadfocus && back && !cleaningup ? back : NULL);
 	updateclientlist();
 	arrange(m);
 }
@@ -6330,6 +7091,16 @@ unmapnotify(XEvent *e)
 	Client *c;
 	XUnmapEvent *ev = &e->xunmap;
 
+	Client *by;
+
+	if (dockremove(ev->window))
+		return;
+	if ((c = wintoswallowed(ev->window, &by))) {
+		/* the hidden terminal withdrew its window */
+		if (!ev->send_event && ev->event == c->win)
+			swallowgone(by, 0);
+		return;
+	}
 	if ((c = wintoclient(ev->window))) {
 		if (ev->window != c->win)
 			return; /* frame/title unmapped by showhide or fullscreen */
@@ -6385,14 +7156,390 @@ updatebars(void)
 void
 updatebarpos(Monitor *m)
 {
+	m->wx = m->mx;
+	m->ww = m->mw;
 	m->wy = m->my;
 	m->wh = m->mh;
+	applystruts(m); /* docks' reserved edges */
 	if (m->showbar) {
 		m->wh -= bh;
 		m->by = m->topbar ? m->wy : m->wy + m->wh;
 		m->wy = m->topbar ? m->wy + bh : m->wy;
 	} else
 		m->by = -bh;
+}
+
+/* ---- swallowing ------------------------------------------------------- */
+
+/* _NET_WM_PID of w, 0 when it has none. */
+static pid_t
+winpid(Window w)
+{
+	Atom type;
+	int format;
+	unsigned long n, after;
+	unsigned char *p = NULL;
+	pid_t pid = 0;
+
+	if (XGetWindowProperty(dpy, w, netatom[NetWMPid], 0, 1, False, XA_CARDINAL,
+		&type, &format, &n, &after, &p) == Success && p) {
+		if (format == 32 && n == 1)
+			pid = (pid_t)*(long *)p;
+		XFree(p);
+	}
+	return pid;
+}
+
+/* The parent of process pid (from /proc), 0 when unknown. */
+static pid_t
+parentpid(pid_t pid)
+{
+	char path[64], buf[512], *s;
+	FILE *f;
+	size_t n;
+	int ppid = 0;
+
+	snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+	if (!(f = fopen(path, "r")))
+		return 0;
+	n = fread(buf, 1, sizeof buf - 1, f);
+	fclose(f);
+	buf[n] = '\0';
+	/* pid (comm) state ppid ...: comm may hold spaces and parentheses */
+	if (!(s = strrchr(buf, ')')) || sscanf(s + 1, " %*c %d", &ppid) != 1)
+		return 0;
+	return (pid_t)ppid;
+}
+
+/* Whether process pid descends from process anc. */
+static int
+descends(pid_t pid, pid_t anc)
+{
+	int i;
+
+	for (i = 0; i < 64 && pid > 1; i++)
+		if ((pid = parentpid(pid)) == anc)
+			return 1;
+	return 0;
+}
+
+static int
+classin(const char *class, const char *const *list, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (!strcasecmp(class, list[i]))
+			return 1;
+	return 0;
+}
+
+/* The terminal (swallowterms[]) whose process started the new window c,
+ * which then takes its place; NULL when c is not swallowing anything:
+ * terminals, noswallow[] classes, floating windows (unless
+ * swallowfloating) and windows without _NET_WM_PID keep to themselves. */
+Client *
+swallowterm(Client *c)
+{
+	Monitor *m;
+	Client *t;
+
+	if (!c->pid || !LENGTH(swallowterms) || (c->isfloating && !swallowfloating)
+	|| c->issticky || classin(c->class, swallowterms, LENGTH(swallowterms))
+	|| classin(c->class, noswallow, LENGTH(noswallow)))
+		return NULL;
+	for (m = mons; m; m = m->next)
+		for (t = m->stack; t; t = t->snext)
+			if (t != c && t->pid && !t->swallowing && !t->isfullscreen
+			&& classin(t->class, swallowterms, LENGTH(swallowterms))
+			&& descends(c->pid, t->pid))
+				return t;
+	return NULL;
+}
+
+/* The leaf of c in any workspace tree of its monitor. */
+static Node *
+clientleaf(Client *c)
+{
+	unsigned int i;
+	Node *l;
+
+	for (i = 0; c->mon && i < MAXTASKS * NTAGS; i++)
+		if ((l = leafof(c->mon->trees[i], c)))
+			return l;
+	return NULL;
+}
+
+/* c takes the place of the terminal t, which is hidden (out of the
+ * client lists, the taskbar and the switcher) until c goes. */
+void
+swallow(Client *t, Client *c)
+{
+	Node *lt = clientleaf(t);
+
+	if (lt) {
+		if (!c->isfloating && !clientleaf(c)) {
+			lt->c = c;
+			lt->win = c->win;
+		} else
+			noderemove(lt);
+	}
+	if (t->isfloating && c->isfloating && !c->isfullscreen)
+		resize(c, t->x, t->y, t->w, t->h, 0);
+	c->swallowing = t;
+	if (t == mnclient())
+		mnclose();
+	detach(t);
+	detachstack(t);
+	if (selmon->sel == t)
+		selmon->sel = NULL;
+	if (t->mapped) {
+		if (ANIMATE)
+			compfadeout(t->frame);
+		XUnmapWindow(dpy, t->frame);
+		t->mapped = 0;
+	}
+	setclientstate(t, IconicState);
+	XChangeProperty(dpy, c->win, dwmatom[DwmSwallowed], XA_WINDOW, 32,
+		PropModeReplace, (unsigned char *)&t->win, 1);
+	updateclientlist();
+}
+
+/* c goes: the terminal it swallowed is back, in c's place. */
+void
+unswallow(Client *c)
+{
+	Client *t = c->swallowing;
+	Node *l;
+
+	if (!t)
+		return;
+	c->swallowing = NULL;
+	t->mon = c->mon;
+	t->tags = c->tags;
+	t->task = c->task;
+	t->minimized = 0;
+	if ((l = clientleaf(c))) {
+		l->c = t;
+		l->win = t->win;
+		t->isfloating = 0;
+	}
+	attach(t);
+	attachstack(t);
+	setclientstate(t, NormalState);
+	updatetitle(t);
+}
+
+/* The hidden terminal swallowed by c went away on its own. */
+void
+swallowgone(Client *c, int destroyed)
+{
+	Client *t = c->swallowing;
+
+	c->swallowing = NULL;
+	if (!destroyed)
+		XDeleteProperty(dpy, c->win, dwmatom[DwmSwallowed]);
+	t->mon = c->mon;
+	t->task = c->task;
+	t->tags = c->tags;
+	attach(t);
+	attachstack(t);
+	unmanage(t, destroyed);
+}
+
+/* The hidden terminal w and, in *by, the window that swallowed it. */
+Client *
+wintoswallowed(Window w, Client **by)
+{
+	Monitor *m;
+	Client *c;
+
+	for (m = mons; m; m = m->next)
+		for (c = m->clients; c; c = c->next)
+			if (c->swallowing && c->swallowing->win == w) {
+				*by = c;
+				return c->swallowing;
+			}
+	return NULL;
+}
+
+/* After a restart: windows that had swallowed a terminal (_DWM_SWALLOWED)
+ * hide it again. */
+static void
+swallowrestore(void)
+{
+	Monitor *m;
+	Client *c, *t, *next;
+	Atom type;
+	int format;
+	unsigned long n, after;
+	unsigned char *p;
+	Window w;
+
+	for (m = mons; m; m = m->next)
+		for (c = m->clients; c; c = next) {
+			next = c->next;
+			p = NULL;
+			if (XGetWindowProperty(dpy, c->win, dwmatom[DwmSwallowed], 0, 1, False,
+				XA_WINDOW, &type, &format, &n, &after, &p) != Success || !p)
+				continue;
+			w = format == 32 && n == 1 ? *(Window *)p : None;
+			XFree(p);
+			if ((t = wintoclient(w)) && t->win == w && t != c && !t->swallowing
+			&& !c->swallowing) {
+				if (t == next)
+					next = t->next;
+				swallow(t, c);
+			}
+		}
+}
+
+/* ---- docks ------------------------------------------------------------ */
+
+/* A panel (polybar, plank, ...): _NET_WM_WINDOW_TYPE_DOCK. dwm does not
+ * frame or tile it; it stays where it put itself, above the windows, and
+ * its struts are kept out of the work area of the monitors they reach. */
+static int
+isdock(Window w)
+{
+	Atom type, *a;
+	int format, dock = 0;
+	unsigned long n, after;
+	unsigned char *p = NULL;
+
+	if (XGetWindowProperty(dpy, w, netatom[NetWMWindowType], 0, 16, False, XA_ATOM,
+		&type, &format, &n, &after, &p) != Success || !p)
+		return 0;
+	a = (Atom *)p;
+	dock = format == 32 && n > 0 && a[0] == netatom[NetWMWindowTypeDock];
+	XFree(p);
+	return dock;
+}
+
+static Dock *
+wintodock(Window w)
+{
+	int i;
+
+	for (i = 0; i < ndocks; i++)
+		if (docks[i].win == w)
+			return &docks[i];
+	return NULL;
+}
+
+/* Read w's _NET_WM_STRUT_PARTIAL, or the older _NET_WM_STRUT (whole
+ * edges), into its Dock. */
+static void
+dockstrut(Window w)
+{
+	Dock *d = wintodock(w);
+	Atom type;
+	int format, i;
+	unsigned long n, after;
+	unsigned char *p = NULL;
+	long *v;
+
+	if (!d)
+		return;
+	memset(d->strut, 0, sizeof d->strut);
+	if (XGetWindowProperty(dpy, w, netatom[NetWMStrutPartial], 0, 12, False,
+		XA_CARDINAL, &type, &format, &n, &after, &p) == Success && p
+	&& format == 32 && n == 12) {
+		v = (long *)p;
+		for (i = 0; i < 12; i++)
+			d->strut[i] = v[i];
+		XFree(p);
+		return;
+	}
+	if (p)
+		XFree(p);
+	p = NULL;
+	if (XGetWindowProperty(dpy, w, netatom[NetWMStrut], 0, 4, False,
+		XA_CARDINAL, &type, &format, &n, &after, &p) == Success && p
+	&& format == 32 && n == 4) {
+		v = (long *)p;
+		for (i = 0; i < 4; i++)
+			d->strut[i] = v[i];
+		d->strut[5] = d->strut[7] = sh - 1;
+		d->strut[9] = d->strut[11] = sw - 1;
+	}
+	if (p)
+		XFree(p);
+}
+
+/* The work area of every monitor again, after a dock came, went or
+ * changed its struts. */
+static void
+updatestruts(void)
+{
+	Monitor *m;
+
+	for (m = mons; m; m = m->next) {
+		updatebarpos(m);
+		resizebarwin(m);
+	}
+	if (stateready) {
+		updatesystray();
+		arrange(NULL);
+	}
+}
+
+void
+dockadd(Window w)
+{
+	if (!wintodock(w)) {
+		docks = erealloc(docks, (ndocks + 1) * sizeof *docks);
+		memset(&docks[ndocks], 0, sizeof *docks);
+		docks[ndocks++].win = w;
+		XSelectInput(dpy, w, PropertyChangeMask | StructureNotifyMask);
+	}
+	dockstrut(w);
+	XMapRaised(dpy, w);
+	updatestruts();
+}
+
+/* 1 when w was a dock (unmapped or gone): its struts no longer count. */
+int
+dockremove(Window w)
+{
+	Dock *d = wintodock(w);
+
+	if (!d)
+		return 0;
+	*d = docks[--ndocks];
+	updatestruts();
+	return 1;
+}
+
+/* Shrink m's work area (wx, wy, ww, wh) by the struts that reach it: a
+ * strut is measured from the edge of the screen and only covers the
+ * stretch of that edge its range gives. */
+void
+applystruts(Monitor *m)
+{
+	int i, l = 0, r = 0, t = 0, b = 0;
+	long *s;
+
+	for (i = 0; i < ndocks; i++) {
+		s = docks[i].strut;
+		if (s[0] > 0 && s[4] <= m->my + m->mh - 1 && s[5] >= m->my)
+			l = MAX(l, (int)(s[0] - m->mx));
+		if (s[1] > 0 && s[6] <= m->my + m->mh - 1 && s[7] >= m->my)
+			r = MAX(r, (int)(m->mx + m->mw - (sw - s[1])));
+		if (s[2] > 0 && s[8] <= m->mx + m->mw - 1 && s[9] >= m->mx)
+			t = MAX(t, (int)(s[2] - m->my));
+		if (s[3] > 0 && s[10] <= m->mx + m->mw - 1 && s[11] >= m->mx)
+			b = MAX(b, (int)(m->my + m->mh - (sh - s[3])));
+	}
+	/* a strut never takes more than half the monitor */
+	l = MIN(MAX(l, 0), m->mw / 2);
+	r = MIN(MAX(r, 0), m->mw / 2);
+	t = MIN(MAX(t, 0), m->mh / 2);
+	b = MIN(MAX(b, 0), m->mh / 2);
+	m->wx += l;
+	m->ww -= l + r;
+	m->wy += t;
+	m->wh -= t + b;
 }
 
 void
@@ -6618,7 +7765,7 @@ updatesystray(void)
 	XWindowChanges wc;
 	Client *i;
 	Monitor *m = systraytomon(NULL);
-	unsigned int x = m->mx + m->mw;
+	unsigned int x = m->wx + m->ww; /* the bar's right end (docks' struts) */
 	unsigned int stextw = TEXTW(stext) - lrpad + systrayspacing;
 	unsigned int w = 1;
 
@@ -6879,8 +8026,12 @@ switchtask(int t)
 		m->tagset[1] = tv->tagset[1];
 		m->seltags = tv->seltags;
 		c = tv->sel ? wintoclient(tv->sel) : NULL;
-		if (!c || c->mon != m || !ISVISIBLE(c))
-			for (c = m->stack; c && !ISVISIBLE(c); c = c->snext);
+		if (!c || c->mon != m || !ISVISIBLE(c)) {
+			/* sticky windows only when nothing else is there */
+			for (c = m->stack; c && (!ISVISIBLE(c) || c->issticky); c = c->snext);
+			if (!c)
+				for (c = m->stack; c && !ISVISIBLE(c); c = c->snext);
+		}
 		if (c) {
 			detachstack(c);
 			attachstack(c);
@@ -6921,9 +8072,15 @@ void
 movetotask(const Arg *arg)
 {
 	Client *c = selmon->sel;
+	Node *n;
 
 	if (!c || arg->i < 0 || arg->i >= ntasks || arg->i == c->task)
 		return;
+	if ((n = selcont())) {
+		contsend(n, arg->i, c->tags);
+		return;
+	}
+	setsticky(c, 0);
 	c->task = arg->i;
 	focus(NULL);
 	arrange(c->mon);
@@ -7173,14 +8330,18 @@ view(const Arg *arg)
 		|| selmon->tagset[selmon->seltags ^ 1] == selmon->tagset[selmon->seltags])
 			return;
 		selmon->seltags ^= 1;
+		viewswitch = 1;
 		focus(NULL);
+		viewswitch = 0;
 		arrange(selmon);
 		return;
 	}
 	selmon->seltags ^= 1; /* toggle sel tagset */
 	if (arg->ui & TAGMASK)
 		selmon->tagset[selmon->seltags] = arg->ui & TAGMASK;
+	viewswitch = 1;
 	focus(NULL);
+	viewswitch = 0;
 	arrange(selmon);
 }
 
@@ -7382,9 +8543,76 @@ systraytomon(Monitor *m) {
  * tag showing the icons of its windows, and under them the icon and title of
  * each window of the selected cell. Arrows move, Return
  * or a click goes there, 1..0 go to that tag of the selected task, Escape
- * or Mod+o closes it. */
+ * or Mod+o closes it. Typing searches every window (search.c): the cells
+ * keep the matching ones, the last line lists them, best first, the arrows
+ * pick one and Return goes to it; Escape clears the search. */
 
 static const int ovpad = 8, ovgap = 4;
+
+/* Whether c is shown in the overview's cells: all of them, or while
+ * searching those that match. */
+static int
+ovshows(Client *c)
+{
+	int i;
+
+	if (!ovquery[0])
+		return 1;
+	for (i = 0; i < ovmatchn; i++)
+		if (ovmatch[i] == c)
+			return 1;
+	return 0;
+}
+
+/* The selected cell follows the selected match. */
+static void
+ovfollow(void)
+{
+	Client *c;
+
+	if (!ovquery[0] || !ovmatchn)
+		return;
+	c = ovmatch[ovmsel];
+	ovtask = c->task;
+	if ((c->tags & TAGMASK) != TAGMASK)
+		ovtag = ffs((int)c->tags) - 1;
+}
+
+/* ovmatch: every window that matches ovquery, the best first. */
+static void
+ovfilter(void)
+{
+	static int *scores;
+	static int scap;
+	Monitor *m;
+	Client *c;
+	int j, sc;
+
+	ovmatchn = ovmsel = 0;
+	if (!ovquery[0])
+		return;
+	for (m = mons; m; m = m->next)
+		for (c = m->clients; c; c = c->next) {
+			if ((sc = winscore(c, ovquery)) == WINNOMATCH)
+				continue;
+			if (ovmatchn >= ovmatchcap) {
+				ovmatchcap = ovmatchcap ? 2 * ovmatchcap : 16;
+				ovmatch = erealloc(ovmatch, ovmatchcap * sizeof *ovmatch);
+			}
+			if (scap < ovmatchcap) {
+				scap = ovmatchcap;
+				scores = erealloc(scores, scap * sizeof *scores);
+			}
+			for (j = ovmatchn; j > 0 && scores[j - 1] < sc; j--) {
+				scores[j] = scores[j - 1];
+				ovmatch[j] = ovmatch[j - 1];
+			}
+			scores[j] = sc;
+			ovmatch[j] = c;
+			ovmatchn++;
+		}
+	ovfollow();
+}
 
 static int
 ovrowh(void)
@@ -7513,14 +8741,47 @@ ovdrawtitles(void)
 	Client *c;
 	int n = 0, k = 0, x, w, lw, iw, sel, rh = ovrowh();
 	unsigned int bit = 1u << ovtag;
+	char text[sizeof ovquery + 16];
 
+	w = ovw - 2 * ovpad;
+	drw_setscheme(drw, scheme[SchemeNorm]);
+	drw_rect(drw, 0, 0, ovw, rh, 1, 1);
+	if (ovquery[0]) {
+		/* searching: the query, then the matches side by side */
+		snprintf(text, sizeof text, "Search: %s_", ovquery);
+		lw = MIN(textwidth(text) + 8, w / 3);
+		drw_setscheme(drw, scheme[SchemeTask]);
+		drw_text(drw, ovpad, 0, lw, rh, 2, text, 0);
+		x = ovpad + lw;
+		w -= lw;
+		if (!ovmatchn)
+			drw_text(drw, x, 0, w, rh, 2, "(no window matches)", 0);
+		for (k = 0; k < ovmatchn; k++) {
+			c = ovmatch[k];
+			n = x + k * w / ovmatchn;
+			lw = x + (k + 1) * w / ovmatchn - n - (k + 1 < ovmatchn ? ovgap : 0);
+			if (lw <= 4)
+				continue;
+			sel = k == ovmsel;
+			drw_setscheme(drw, scheme[sel ? SchemeSel : SchemeNorm]);
+			drw_rect(drw, n, 0, lw, rh, 1, 1);
+			iw = 0;
+			if (c->icon && lw > ICONSIZE + 4) {
+				drw_icon(drw, n + 2, (rh - ICONSIZE) / 2, c->icon,
+					&scheme[sel ? SchemeSel : SchemeNorm][ColBg]);
+				iw = ICONSIZE + 4;
+			}
+			if (lw - iw - 2 > 0)
+				drw_text(drw, n + 2 + iw, 0, lw - iw - 2, rh, 2, c->name, 0);
+		}
+		XCopyArea(dpy, drw->drawable, ovwin, drw->gc, 0, 0, ovw, rh,
+			0, ovpad + ntasks * (ovrowstep() + ovgap));
+		return;
+	}
 	for (m = mons; m; m = m->next)
 		for (c = m->clients; c; c = c->next)
 			if (c->task == ovtask && (c->tags & bit) && (c->tags & TAGMASK) != TAGMASK)
 				n++;
-	w = ovw - 2 * ovpad;
-	drw_setscheme(drw, scheme[SchemeNorm]);
-	drw_rect(drw, 0, 0, ovw, rh, 1, 1);
 	if (!n)
 		drw_text(drw, ovpad, 0, w, rh, 2, "(empty)", 0);
 	for (m = mons; m; m = m->next)
@@ -7580,7 +8841,8 @@ ovdraw(void)
 			n = urg = 0;
 			for (m = mons; m; m = m->next)
 				for (c = m->clients; c; c = c->next)
-					if (c->task == t && (c->tags & bit) && (c->tags & TAGMASK) != TAGMASK) {
+					if (c->task == t && (c->tags & bit) && (c->tags & TAGMASK) != TAGMASK
+					&& ovshows(c)) {
 						n++;
 						urg |= c->isurgent;
 					}
@@ -7601,7 +8863,8 @@ ovdraw(void)
 			shown = 0;
 			for (m = mons; m && shown <= ovicons; m = m->next)
 				for (c = m->clients; c && shown <= ovicons; c = c->next) {
-					if (c->task != t || !(c->tags & bit) || (c->tags & TAGMASK) == TAGMASK)
+					if (c->task != t || !(c->tags & bit) || (c->tags & TAGMASK) == TAGMASK
+					|| !ovshows(c))
 						continue;
 					if (shown == ovicons) {
 						shown++;
@@ -7708,6 +8971,8 @@ overview(const Arg *arg)
 		return;
 	ovtask = seltask;
 	ovtag = (int)curtag(selmon);
+	ovquery[0] = '\0';
+	ovmatchn = 0;
 	ovactive = 1;
 	XMapRaised(dpy, ovwin);
 	if (ANIMATE)
@@ -7724,6 +8989,41 @@ ovkey(XEvent *e)
 	/* with a modifier only Mod+o (close) means something here */
 	if (mods && !(ks == XK_o && mods == MODKEY))
 		return;
+	if (ks == XK_Escape && ovquery[0]) {
+		ovquery[0] = '\0';
+		ovfilter();
+		ovdraw();
+		return;
+	}
+	if (ovquery[0] && !mods) {
+		Client *c;
+
+		switch (ks) {
+		case XK_Return: case XK_KP_Enter:
+			if (ovmatchn) {
+				c = ovmatch[ovmsel];
+				ovclose();
+				focusclient(c);
+			}
+			return;
+		case XK_Left: case XK_Up: case XK_ISO_Left_Tab:
+			if (ovmatchn)
+				ovmsel = (ovmsel + ovmatchn - 1) % ovmatchn;
+			break;
+		case XK_Right: case XK_Down: case XK_Tab:
+			if (ovmatchn)
+				ovmsel = (ovmsel + 1) % ovmatchn;
+			break;
+		default:
+			if (!querykey(&e->xkey, ovquery, sizeof ovquery))
+				return;
+			ovfilter();
+			break;
+		}
+		ovfollow();
+		ovdraw();
+		return;
+	}
 	switch (ks) {
 	case XK_Escape:
 		ovclose();
@@ -7752,6 +9052,11 @@ ovkey(XEvent *e)
 			ovgo(ovtask, (int)(ks - XK_1));
 		else if (ks == XK_0)
 			ovgo(ovtask, 9);
+		else if (!mods && querykey(&e->xkey, ovquery, sizeof ovquery)) {
+			/* typing starts a search */
+			ovfilter();
+			ovdraw();
+		}
 		return;
 	}
 	ovdraw();
@@ -8124,6 +9429,9 @@ cpclick(XButtonPressedEvent *ev)
 #include "alttab.c"
 #include "comp.c"
 #include "launcher.c"
+#include "menu.c"
+#include "search.c"
+#include "status.c"
 
 int
 main(int argc, char *argv[])
@@ -8143,8 +9451,10 @@ main(int argc, char *argv[])
 		die("pledge");
 #endif /* __OpenBSD__ */
 	scan();
+	swallowrestore();
 	stateready = 1;
 	restorefocus();
+	blocksetup();
 	run();
 	cleanup();
 	XCloseDisplay(dpy);

@@ -11,7 +11,9 @@
  * quick Alt+Tab, released before the panel shows, goes straight to the
  * previous window. With the compositor the thumbnails are the windows'
  * images, live, or the last one shown for those on other tags; without
- * it, a box with the icon.
+ * it, a box with the icon. Typing (with Alt still held) keeps the
+ * windows whose title, class, instance or task match, best first
+ * (search.c); BackSpace edits the query.
  *
  * The switcher runs its own event loop like the mouse drags: it takes key
  * and button events, Expose, ConfigureRequest and MapRequest, and the
@@ -21,7 +23,10 @@
 static const int atpad = 10, atgap = 10;
 static Window atwin;
 static int atactive, atn, atsel, atfirst, atvis, atx, aty, atw, ath, atthw, atthh;
-static Client **atclients;
+static Client **atclients;     /* the windows shown, atn of them */
+static Client **atall;         /* every window, most recent first */
+static int atalln, atcap;
+static char atquery[64];       /* what was typed, "" for all */
 static double atdrawn; /* when the thumbnails were last drawn */
 
 /* Damage on w changes a thumbnail (not on the panels drawing them). */
@@ -42,6 +47,8 @@ atgeometry(void)
 	atthh = atthw * m->mh / MAX(1, m->mw);
 	atw = 2 * atpad + atvis * atthw + (atvis - 1) * atgap;
 	ath = 2 * atpad + atthh + 4 + bh;
+	if (atquery[0])
+		ath += bh + 4; /* the query, under the labels */
 	atx = m->wx + (m->ww - atw) / 2;
 	aty = m->wy + (m->wh - ath) / 2;
 }
@@ -134,6 +141,17 @@ atdraw(void)
 			drw_text(drw, x + 2 + iw, 0, tw, bh, 2, c->name, 0);
 	}
 	XCopyArea(dpy, drw->drawable, atwin, drw->gc, 0, 0, atw, bh, 0, atpad + atthh + 4);
+	if (atquery[0]) {
+		char text[sizeof atquery + 32];
+
+		snprintf(text, sizeof text, "Search: %s_%s", atquery,
+			atn ? "" : "   (no window matches)");
+		drw_setscheme(drw, scheme[SchemeNorm]);
+		drw_rect(drw, 0, 0, atw, bh, 1, 1);
+		drw_text(drw, atpad, 0, atw - 2 * atpad, bh, 2, text, 0);
+		XCopyArea(dpy, drw->drawable, atwin, drw->gc, 0, 0, atw, bh, 0,
+			atpad + atthh + 4 + bh + 4);
+	}
 	atdrawthumbs();
 	XSync(dpy, False);
 }
@@ -166,13 +184,14 @@ atheld(void)
 }
 
 static void
-atadd(Client *c, int *cap)
+atadd(Client *c)
 {
-	if (atn >= *cap) {
-		*cap = *cap ? *cap * 2 : 16;
-		atclients = erealloc(atclients, *cap * sizeof *atclients);
+	if (atalln >= atcap) {
+		atcap = atcap ? atcap * 2 : 16;
+		atall = erealloc(atall, atcap * sizeof *atall);
+		atclients = erealloc(atclients, atcap * sizeof *atclients);
 	}
-	atclients[atn++] = c;
+	atall[atalln++] = c;
 }
 
 /* selmon's windows most recent first, then those of the other monitors */
@@ -181,15 +200,41 @@ atlist(void)
 {
 	Monitor *m;
 	Client *c;
-	int cap = 0;
 
-	atn = 0;
+	atalln = 0;
 	for (c = selmon->stack; c; c = c->snext)
-		atadd(c, &cap);
+		atadd(c);
 	for (m = mons; m; m = m->next)
 		if (m != selmon)
 			for (c = m->stack; c; c = c->snext)
-				atadd(c, &cap);
+				atadd(c);
+}
+
+/* atclients: the windows matching atquery, the best match first (most
+ * recent first among equal ones), or all of them. */
+static void
+atfilter(void)
+{
+	static int *scores;
+	static int scap;
+	int i, j, sc;
+
+	if (scap < atcap) {
+		scap = atcap;
+		scores = erealloc(scores, scap * sizeof *scores);
+	}
+	for (atn = i = 0; i < atalln; i++) {
+		if ((sc = winscore(atall[i], atquery)) == WINNOMATCH)
+			continue;
+		/* insertion: stable for equal scores */
+		for (j = atn; j > 0 && scores[j - 1] < sc; j--) {
+			scores[j] = scores[j - 1];
+			atclients[j] = atclients[j - 1];
+		}
+		scores[j] = sc;
+		atclients[j] = atall[i];
+		atn++;
+	}
 }
 
 void
@@ -205,7 +250,10 @@ alttab(const Arg *arg)
 		ovclose();
 	cpclose();
 	lncancel();
+	mnclose();
+	atquery[0] = '\0';
 	atlist();
+	atfilter();
 	if (!atn)
 		return;
 	atsel = atn > 1 ? (arg->i < 0 ? atn - 1 : 1) : 0;
@@ -265,16 +313,26 @@ alttab(const Arg *arg)
 			if (ks == XK_Escape)
 				done = 1;
 			else if (ks == XK_Return || ks == XK_KP_Enter)
-				done = go = 1;
+				done = go = atn > 0;
 			else if (ks == XK_Tab || ks == XK_ISO_Left_Tab || ks == XK_Right || ks == XK_Left) {
+				if (!atn)
+					break;
 				k = (ks == XK_Left || ev.xkey.state & ShiftMask) ? -1 : 1;
 				atsel = (atsel + k + atn) % atn;
+				atdraw();
+			} else if (querykey(&ev.xkey, atquery, sizeof atquery)) {
+				/* search: the best match is selected */
+				atfilter();
+				atsel = 0;
+				atfirst = 0;
+				atgeometry();
+				XMoveResizeWindow(dpy, atwin, atx, aty, atw, ath);
 				atdraw();
 			}
 			break;
 		case KeyRelease:
 			if (!(atheld() & held))
-				done = go = 1;
+				done = 1, go = atn > 0;
 			break;
 		case ButtonPress:
 			done = 1;
@@ -289,7 +347,7 @@ alttab(const Arg *arg)
 		}
 thumbs:
 		/* live thumbnails, at most 30 times a second */
-		if (thumbsdirty && !done && nowms() - atdrawn >= 33) {
+		if (thumbsdirty && !done && atn && nowms() - atdrawn >= 33) {
 			thumbsdirty = 0;
 			atdrawthumbs();
 		}

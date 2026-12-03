@@ -143,6 +143,34 @@ static const int swallowtimeout = 60; /* seconds a placeholder of a loaded layou
 static const int autobackandforth = 0; /* 1: Mod+N on the current tag goes back (i3 workspace_auto_back_and_forth) */
 static const int taskbackandforth = 1; /* 1: Mod+Ctrl+N on the active task goes back to the previous task */
 static const int ipcexec = 1; /* 1: allow the IPC "exec" command (dwm-msg exec) */
+static const int edgesnap = 1; /* a floating window dropped with the pointer on a screen edge: half the work area, near a corner a quarter, top edge all of it (px of the edge that count; 0: off) */
+
+/* window swallowing: a window started from one of these terminals (its
+ * _NET_WM_PID descends from the terminal's) takes the terminal's place
+ * until it closes; the terminal is hidden meanwhile. Class names, any case;
+ * empty disables it. */
+static const char *swallowterms[] = { "St", "st-256color", "Alacritty", "kitty", "XTerm",
+	"UXTerm", "URxvt", "foot", "Xfce4-terminal", "Gnome-terminal", "konsole", "Lxterminal" };
+static const char *noswallow[] = { "Xephyr", "Xmessage" }; /* never swallow for these */
+static const int swallowfloating = 0; /* 1: floating windows (dialogs...) swallow too */
+
+/* status blocks, left of the status text (the clock): built in
+ * (blockbattery, blocknet) or the first line a command prints, refreshed
+ * every interval seconds (0: only by dwm-msg block refresh NAME). A click
+ * runs the block's click command with $BUTTON set (1 left, 2 middle,
+ * 3 right, 4/5 wheel) and refreshes it. Empty blocks are not drawn. */
+static const char blockpowerdir[] = "/sys/class/power_supply"; /* blockbattery: BAT* in here */
+static const char blocknetdir[] = "/sys/class/net";             /* blocknet: interfaces */
+static const char blockwireless[] = "/proc/net/wireless";       /* blocknet: link quality */
+static const char *volumecmd[]  = { "dwm-volume", NULL };          /* integration/dwm-volume */
+static const char *volumeclick[] = { "dwm-volume", "click", NULL };
+static const char *netclick[]   = { "nm-connection-editor", NULL };
+static const StatusBlock statusblocks[] = {
+	/* name       built in       command     interval  click */
+	{ "volume",   NULL,          volumecmd,  5,        volumeclick },
+	{ "network",  blocknet,      NULL,       5,        netclick },
+	{ "battery",  blockbattery,  NULL,       30,       NULL },
+};
 
 
 /* key definitions */
@@ -190,6 +218,13 @@ static const Key keys[] = {
 	/* i3: $mod+h / $mod+v split h / split v */
 	{ MODKEY,                       XK_h,      split,          {.i = SplitH } },
 	{ MODKEY,                       XK_v,      split,          {.i = SplitV } },
+	/* i3: focus parent / focus child ($mod+a; Mod+d is the launcher) */
+	{ MODKEY,                       XK_a,      focusparent,    {0} },
+	{ MODKEY|ShiftMask,             XK_a,      focuschild,     {0} },
+	/* sticky: on every tag and task of the monitor (floating) */
+	{ MODKEY,                       XK_p,      togglesticky,   {0} },
+	/* window menu of the focused window (Alt+Space, like most desktops) */
+	{ Mod1Mask,                     XK_space,  winmenu,        {.i = 0} },
 	/* i3: $mod+Shift+f fullscreen toggle */
 	{ MODKEY|ShiftMask,             XK_f,      togglefullscr,  {0} },
 	/* i3: $mod+s / $mod+w / $mod+e layout stacking / tabbed / toggle split */
@@ -270,7 +305,8 @@ static const Key keys[] = {
 };
 
 /* button definitions */
-/* click can be ClkTaskCell, ClkTagBar, ClkTaskBar, ClkStatusText, ClkClientWin, or ClkRootWin */
+/* click can be ClkTaskCell, ClkTagBar, ClkTaskBar, ClkStatusText, ClkClientWin, or ClkRootWin
+ * (a status block runs its own click command, see statusblocks) */
 static const Button buttons[] = {
 	/* click                event mask      button          function        argument */
 	{ ClkTaskCell,          0,              Button1,        viewtask,       {0} },
@@ -279,18 +315,22 @@ static const Button buttons[] = {
 	{ ClkTaskCell,          ShiftMask,      Button3,        taskcolorpick,  {0} },
 	{ ClkTagBar,            0,              Button1,        view,           {0} },
 	{ ClkTaskBar,           0,              Button1,        taskdrag,       {0} },
+	{ ClkTaskBar,           0,              Button3,        taskmenu,       {0} },
 	{ ClkStatusText,        0,              Button1,        spawn,          {.v = calendarcmd } },
 	{ ClkBorder,           0,              Button3,        resizemouse,    {0} },
 	{ ClkBorder,           MODKEY,         Button1,        movemouse,      {0} },
 	{ ClkBorder,           MODKEY,         Button3,        resizemouse,    {0} },
 	{ ClkBorder,           0,              Button2,        togglefloating, {0} },
 	{ ClkTab,              0,              Button1,        focustab,       {0} },
+	{ ClkTab,              0,              Button3,        tabmenu,        {0} },
 	{ ClkTitleBar,         0,              Button1,        titleclick,     {0} },
-	{ ClkTitleBar,         0,              Button3,        resizemouse,    {0} },
+	{ ClkTitleBar,         0,              Button3,        winmenu,        {.i = 1} },
 	{ ClkTitleBar,          MODKEY,         Button1,        movemouse,      {0} },
 	{ ClkTitleBar,          0,              Button2,        togglefloating, {0} },
 	{ ClkTitleBar,          MODKEY,         Button3,        resizemouse,    {0} },
 	{ ClkClientWin,         MODKEY,         Button1,        movemouse,      {0} },
 	{ ClkClientWin,         MODKEY,         Button2,        togglefloating, {0} },
 	{ ClkClientWin,         MODKEY,         Button3,        resizemouse,    {0} },
+	/* the desktop between two tiled windows: drag that gap */
+	{ ClkRootWin,           0,              Button1,        gapresize,      {0} },
 };

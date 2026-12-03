@@ -1,0 +1,38 @@
+#!/bin/sh
+# Volume block of the dwm bar (statusblocks[] in config.h).
+#   dwm-volume         prints "VOL 45%" (" muted" when muted), nothing
+#                      without wpctl (PipeWire) or pactl (PulseAudio)
+#   dwm-volume click   acts on $BUTTON: 1 mute toggle, 3 pavucontrol,
+#                      4 louder, 5 quieter
+step=5
+if command -v wpctl >/dev/null 2>&1; then
+	sink=@DEFAULT_AUDIO_SINK@
+	case "${1:-}" in
+	click)
+		case "${BUTTON:-}" in
+		1) wpctl set-mute "$sink" toggle ;;
+		3) command -v pavucontrol >/dev/null 2>&1 && pavucontrol >/dev/null 2>&1 & ;;
+		4) wpctl set-volume -l 1.5 "$sink" "$step%+" ;;
+		5) wpctl set-volume "$sink" "$step%-" ;;
+		esac ;;
+	*)
+		wpctl get-volume "$sink" 2>/dev/null |
+			awk '{ printf "VOL %d%%%s\n", $2 * 100 + 0.5, $3 != "" ? " muted" : "" }' ;;
+	esac
+elif command -v pactl >/dev/null 2>&1; then
+	sink=@DEFAULT_SINK@
+	case "${1:-}" in
+	click)
+		case "${BUTTON:-}" in
+		1) pactl set-sink-mute "$sink" toggle ;;
+		3) command -v pavucontrol >/dev/null 2>&1 && pavucontrol >/dev/null 2>&1 & ;;
+		4) pactl set-sink-volume "$sink" "+$step%" ;;
+		5) pactl set-sink-volume "$sink" "-$step%" ;;
+		esac ;;
+	*)
+		vol=$(pactl get-sink-volume "$sink" 2>/dev/null | sed -n 's/^[^/]*\/ *\([0-9]*\)%.*/\1/p' | head -1)
+		[ -n "$vol" ] || exit 0
+		mute=$(pactl get-sink-mute "$sink" 2>/dev/null | sed -n 's/^Mute: //p')
+		[ "$mute" = yes ] && echo "VOL $vol% muted" || echo "VOL $vol%" ;;
+	esac
+fi

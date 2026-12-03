@@ -12,6 +12,7 @@ mkdir -p "$dest" "$bindir" "$HOME/.local/share/xsessions"
 install -m755 "$here/dwm-session"   "$dest/dwm-session"
 install -m755 "$here/autostart.sh"  "$dest/autostart.sh"
 install -m755 "$here/dwm-clock"     "$dest/dwm-clock"
+install -m755 "$here/dwm-volume"    "$dest/dwm-volume"
 install -m755 "$here/dwm-restart"   "$dest/dwm-restart"
 install -m755 "$here/dwm-exit"      "$dest/dwm-exit"
 install -m755 "$here/dwm-wmpid"     "$dest/dwm-wmpid"
@@ -22,6 +23,7 @@ ln -sf "$dest/dwm-restart" "$bindir/dwm-restart"
 ln -sf "$dest/dwm-exit"    "$bindir/dwm-exit"
 ln -sf "$dest/dwm-wmpid"   "$bindir/dwm-wmpid"
 ln -sf "$dest/dwm-clock"   "$bindir/dwm-clock"
+ln -sf "$dest/dwm-volume"  "$bindir/dwm-volume"
 ln -sf "$dest/dwm-session" "$bindir/dwm-session"
 
 sed "s|@SESSION@|$dest/dwm-session|g" "$here/dwm.desktop.in" \
@@ -41,6 +43,7 @@ Installed:
   $dest/dwm-session
   $dest/autostart.sh
   $dest/dwm-clock
+  $dest/dwm-volume
   $dest/dwm-restart
   $dest/dwm-exit
   $dest/dwm-wmpid

@@ -81,7 +81,7 @@ jobs:
       matrix:
         test: [focus, ewmh, fixed, icons, minimize, modes, restart, session,
                taglayouts, tasks, taskcolor, taskdrag, titlebar, tree, ipc, vsync, comp,
-               thumbs, layouts, launcher]
+               thumbs, layouts, launcher, treeresize, sticky, swallow, menu, blocks]
         include:
           # fixed.sh also covers the isfixed/hints path, without a rule
           - test: fixed-hints

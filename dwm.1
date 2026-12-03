@@ -72,10 +72,40 @@ EWMH desktops (pagers and window switchers can read and change them). Each
 tag has its own tree, so changing one does not affect the others; when
 several tags are viewed together, the first one's tree lays them out.
 .P
+A window started from a terminal
+.RB ( swallowterms
+in config.h: its
+.B _NET_WM_PID
+descends from the terminal's process) takes the terminal's place in the tree,
+and the terminal is hidden (out of the taskbar and the switcher) until that
+window closes; then it comes back where it was, with the focus. This holds
+across restarts.
+.B noswallow
+lists classes that never swallow; floating windows do not unless
+.B swallowfloating
+is set.
+.P
+A sticky window
+.RB ( Mod\-p ,
+or
+.B _NET_WM_STATE_STICKY
+from the client) floats and is shown on every tag and task of its monitor.
+After a tag or task switch it gets the focus only when nothing else there can.
+.P
+Docks (windows of type
+.BR _NET_WM_WINDOW_TYPE_DOCK ,
+such as polybar or plank) are not framed nor tiled: they stay where they put
+themselves, above the windows, and the space their
+.B _NET_WM_STRUT_PARTIAL
+(or
+.BR _NET_WM_STRUT )
+reserves on the edges of the screen is kept out of the work area of the
+monitors it reaches; the bar moves inside what is left.
+.P
 The bar shows the tags (the selected one framed in orange, occupied ones
 followed by a dot), the active binding mode, a taskbar with the windows of
-the viewed tags (the focused one framed in orange), the status text read from
-the root window name, and the system tray.
+the viewed tags (the focused one framed in orange), the status blocks, the
+status text read from the root window name, and the system tray.
 .SS Focus
 Focus follows clicks, not the mouse: clicking a window, its title, its tab or
 its taskbar entry focuses it.
@@ -143,9 +173,34 @@ that window to the tag (in its task); dropping it on a task label sends it
 to that task, keeping its tags. The label under the pointer is framed while
 dragging; on another monitor's bar the window also moves to that monitor.
 .TP
+.B Button3
+on a taskbar entry opens the window menu of that window.
+.TP
 .B Mod\-Button2
 on a taskbar entry swaps the focused window with the master (tiled layouts
 only).
+.TP
+.B Status blocks
+.B statusblocks
+in config.h puts blocks left of the status text: built in
+.RB ( blockbattery :
+the charge of the batteries,
+.B +
+while charging, nothing without one;
+.BR blocknet :
+the first interface that is up, wireless with its link quality) or the first
+line a command prints
+.RB ( dwm\-volume :
+the volume through wpctl or pactl), each refreshed every
+.I interval
+seconds without holding the bar up. A click on a block runs its click
+command with
+.B $BUTTON
+set (1 left, 2 middle, 3 right, 4 and 5 the wheel; for the volume: mute,
+pavucontrol, louder, quieter) and refreshes it;
+.B dwm\-msg block refresh
+.I name
+refreshes one at once. An empty block is not drawn.
 .SS Keyboard commands
 .TP
 .B Mod\-Return
@@ -212,6 +267,36 @@ Make the focused window's container stacked.
 Make the focused window's container tabbed. With nothing focused, these
 apply to the workspace, for the windows opened next.
 .TP
+.B Mod\-a
+i3's
+.BR "focus parent" :
+the container of the focused window (pressed again, its container, up to
+the workspace) gets the focus, and the outline goes around it.
+.BR Mod\-q ,
+.BR Mod\-Shift\-arrows ,
+.BR Mod\-Shift\-[1..0] ,
+moving it to a task and the layout keys
+.RB ( Mod\-s ,
+.BR Mod\-w ,
+.BR Mod\-e )
+then act on the whole container: it is closed, moved or sent as it is. Focusing
+another window ends it.
+.TP
+.B Mod\-Shift\-a
+i3's
+.BR "focus child" :
+one level back down, to the window.
+.TP
+.B Mod\-p
+Make the focused window sticky (floating, on every tag and task of its
+monitor), or no longer sticky: it stays on the workspace shown.
+.TP
+.B Alt\-space
+Open the window menu of the focused window: Minimize, Floating, Sticky and
+Fullscreen (checked when on), a row of tags and a row of tasks to send it to
+(the ones it is on framed), and Close. The arrows move, Return runs, Escape
+or a click elsewhere closes it.
+.TP
 .B Mod\-u
 Focus the urgent window, on whatever task and tag it is (i3's
 .BR "[urgent=latest] focus" ).
@@ -222,7 +307,15 @@ of its windows; the current workspace is framed, urgent cells are marked. A
 line under the rows shows the icon and title of each window of the selected
 cell. The
 arrows move, Return or a click goes to the selected cell, 1..0
-go to that tag of the selected task, Escape or Mod\-o close it.
+go to that tag of the selected task, Escape or Mod\-o close it. Typing
+searches every window by title, class, instance and task (fuzzy, best
+match first): the cells keep the matching windows, the last line lists them,
+the arrows pick one and Return goes to it; Escape clears the search.
+.TP
+.B Alt\-Tab
+Switch windows: every window, most recently focused first, with
+thumbnails; Tab and Shift\-Tab move, releasing Alt goes there. Typing with
+Alt still held keeps the windows that match, best first.
 .TP
 .B Mod\-space
 Toggle the focused window between tiled and floating. A window that becomes
@@ -348,20 +441,30 @@ stacked row focuses that child.
 on the title bar or the frame toggles between tiled and floating.
 .TP
 .B Button3
-on the title bar or the frame resizes the window while dragging, from the
-nearest edge or corner.
+on the title bar opens the window menu; on the frame it resizes the window
+while dragging, from the nearest edge or corner.
+.TP
+.B Button1
+on the desktop between two tiled windows drags that gap: the windows on
+either side share the room, the others keep theirs. The pointer shows a
+double arrow over such a gap.
 .TP
 .B Mod\-Button1
 anywhere on a window moves it while dragging. A tiled window stays tiled: when
 released over another tiled window they swap places, over another monitor it
-moves there.
+moves there. A floating window dropped with the pointer on an edge of the
+screen fills that half of the work area (near a corner, a quarter; on the
+top edge, all of it), shown by an outline while it is there
+.RB ( edgesnap
+in config.h); dragged away, it gets back the size it had.
 .TP
 .B Mod\-Button2
 on the window toggles between tiled and floating.
 .TP
 .B Mod\-Button3
-anywhere on a window resizes it while dragging. Tiled windows become
-floating.
+anywhere on a window resizes it while dragging. A tiled window stays tiled:
+the edges nearest to the pointer are the borders with its neighbours in the
+nearest containers split that way, and they follow the pointer (i3).
 .P
 Windows that draw their own title bar can also move and resize themselves
 through
@@ -427,10 +530,7 @@ installs the binary and this page under ~/.local and the session files under
 .BR xsetroot (1),
 .BR i3 (1)
 .SH ISSUES
-The focus is always on a window: there is no i3
-.B focus parent
-to act on a whole container. Resizing a tiled window with the mouse makes it
-floating. SVG icons are rendered with nanosvg, which has no text or filters;
+A focused container cannot float (Mod\-space floats its window). SVG icons are rendered with nanosvg, which has no text or filters;
 compressed .svgz icons are not read.
 .SH BUGS
 This is a personal build; report problems to its maintainer, not to

@@ -15,7 +15,7 @@ all: dwm dwm-msg
 	${CC} -c ${CFLAGS} $<
 
 ${OBJ}: config.mk
-dwm.o: config.h drw.h icontheme.h launcher.h util.h ipc.c layouts.c alttab.c comp.c launcher.c
+dwm.o: config.h drw.h icontheme.h launcher.h util.h ipc.c layouts.c alttab.c comp.c launcher.c menu.c search.c status.c
 icontheme.o: icontheme.h util.h nanosvg/nanosvg.h nanosvg/nanosvgrast.h
 drw.o: drw.h util.h
 util.o: util.h
@@ -32,7 +32,7 @@ clean:
 dist: clean
 	mkdir -p dwm-${VERSION}
 	cp -R LICENSE Makefile README.md config.h config.mk\
-		dwm.1 dwm-msg.1 drw.h icontheme.h launcher.h util.h ipc.c layouts.c alttab.c comp.c launcher.c dwm-msg.c ${SRC} transient.c patches integration nanosvg \
+		dwm.1 dwm-msg.1 drw.h icontheme.h launcher.h util.h ipc.c layouts.c alttab.c comp.c launcher.c menu.c search.c status.c dwm-msg.c ${SRC} transient.c patches integration nanosvg \
 		dwm-${VERSION}
 	tar -cf dwm-${VERSION}.tar dwm-${VERSION}
 	gzip dwm-${VERSION}.tar

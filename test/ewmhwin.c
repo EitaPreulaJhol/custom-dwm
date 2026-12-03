@@ -5,7 +5,13 @@
  *   -type T    _NET_WM_WINDOW_TYPE_T (UTILITY, SPLASH, ...)
  *   -pid       _NET_WM_PID (its command line is what a saved layout runs)
  *   -color RRGGBB  background instead of 3366cc
+ *   -geom WxH+X+Y  size and place instead of 300x200+100+100
+ *   -strut L R T B _NET_WM_STRUT_PARTIAL over whole edges (docks)
+ *   -sticky    _NET_WM_STATE_STICKY before it is mapped
+ *   -spawn CMD ARGS...  once mapped, run CMD as a child (the rest of the
+ *              arguments): a terminal starting a program
  * The window title is NAME; it runs until killed or closed by the WM. */
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -24,7 +30,11 @@ main(int argc, char *argv[])
 	XClassHint ch;
 	XEvent ev;
 	Atom wmdelete;
-	int i, motif = 0, argb = 0, pid = 0, depth;
+	int i, motif = 0, argb = 0, pid = 0, depth, sticky = 0, gx = 100, gy = 100;
+	unsigned int gw = 300, gh = 200;
+	long strut[12] = { 0 };
+	int hasstrut = 0;
+	char **spawn = NULL;
 	unsigned long color = 0x3366cc;
 	const char *type = NULL;
 	Visual *visual;
@@ -43,7 +53,22 @@ main(int argc, char *argv[])
 			pid = 1;
 		else if (!strcmp(argv[i], "-color") && i + 1 < argc)
 			color = strtoul(argv[++i], NULL, 16);
+		else if (!strcmp(argv[i], "-geom") && i + 1 < argc)
+			sscanf(argv[++i], "%ux%u+%d+%d", &gw, &gh, &gx, &gy);
+		else if (!strcmp(argv[i], "-strut") && i + 4 < argc) {
+			int k;
+
+			for (k = 0; k < 4; k++)
+				strut[k] = strtol(argv[++i], NULL, 10);
+			hasstrut = 1;
+		} else if (!strcmp(argv[i], "-sticky"))
+			sticky = 1;
+		else if (!strcmp(argv[i], "-spawn") && i + 1 < argc) {
+			spawn = argv + i + 1;
+			break;
+		}
 	}
+	signal(SIGCHLD, SIG_IGN);
 	root = DefaultRootWindow(dpy);
 	depth = DefaultDepth(dpy, DefaultScreen(dpy));
 	visual = DefaultVisual(dpy, DefaultScreen(dpy));
@@ -57,7 +82,7 @@ main(int argc, char *argv[])
 	}
 	swa.border_pixel = 0;
 	swa.event_mask = ExposureMask | StructureNotifyMask;
-	w = XCreateWindow(dpy, root, 100, 100, 300, 200, 0, depth, InputOutput,
+	w = XCreateWindow(dpy, root, gx, gy, gw, gh, 0, depth, InputOutput,
 		visual, mask, &swa);
 	XStoreName(dpy, w, argv[1]);
 	ch.res_name = argv[1];
@@ -83,7 +108,31 @@ main(int argc, char *argv[])
 		XChangeProperty(dpy, w, XInternAtom(dpy, "_NET_WM_PID", False), XA_CARDINAL,
 			32, PropModeReplace, (unsigned char *)&p, 1);
 	}
+	if (hasstrut) {
+		int sw = DisplayWidth(dpy, DefaultScreen(dpy));
+		int sh = DisplayHeight(dpy, DefaultScreen(dpy));
+
+		strut[5] = strut[7] = sh - 1;
+		strut[9] = strut[11] = sw - 1;
+		XChangeProperty(dpy, w, XInternAtom(dpy, "_NET_WM_STRUT_PARTIAL", False),
+			XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 12);
+	}
+	if (sticky) {
+		Atom a = XInternAtom(dpy, "_NET_WM_STATE_STICKY", False);
+
+		XChangeProperty(dpy, w, XInternAtom(dpy, "_NET_WM_STATE", False), XA_ATOM,
+			32, PropModeReplace, (unsigned char *)&a, 1);
+	}
 	XMapWindow(dpy, w);
+	if (spawn) {
+		XSync(dpy, False);
+		usleep(300000);
+		if (fork() == 0) {
+			close(ConnectionNumber(dpy));
+			execvp(spawn[0], spawn);
+			_exit(127);
+		}
+	}
 	for (;;) {
 		XNextEvent(dpy, &ev);
 		if (ev.type == ClientMessage && (Atom)ev.xclient.data.l[0] == wmdelete)

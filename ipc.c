@@ -34,6 +34,7 @@ typedef struct {
 /* layouts.c */
 static void layoutsjson(Str *b);
 static void rulesjson(Str *b);
+static void blocksjson(Str *b);
 /* launcher.c */
 static const char *lnipc(char *line, Str *data);
 static void lnipcgone(int fd);
@@ -132,11 +133,14 @@ jsonclient(Str *b, Client *c)
 	sputs(b, ",\"task\":");
 	sjson(b, c->task >= 0 && c->task < ntasks ? tasknames[c->task] : "");
 	sprintfs(b, ",\"tasknum\":%d,\"tag\":%d,\"monitor\":%d,\"floating\":%s,"
-		"\"fullscreen\":%s,\"minimized\":%s,\"urgent\":%s,\"focused\":%s}",
+		"\"fullscreen\":%s,\"minimized\":%s,\"urgent\":%s,\"sticky\":%s,"
+		"\"swallowed\":%lu,\"focused\":%s}",
 		c->task + 1, clienttag(c), c->mon->num,
 		c->isfloating && !c->isfullscreen ? "true" : "false",
 		c->isfullscreen ? "true" : "false", c->minimized ? "true" : "false",
-		c->isurgent ? "true" : "false", c == selmon->sel ? "true" : "false");
+		c->isurgent ? "true" : "false", c->issticky ? "true" : "false",
+		c->swallowing ? (unsigned long)c->swallowing->win : 0UL,
+		c == selmon->sel && !selcont() ? "true" : "false");
 }
 
 static void
@@ -159,7 +163,8 @@ jsonnode(Str *b, Node *n)
 			sprintfs(b, "{\"id\":%lu}", (unsigned long)n->win);
 		return;
 	}
-	sprintfs(b, "{\"layout\":\"%s\",\"fact\":%.3f,\"nodes\":[", layoutname(n->layout), n->fact);
+	sprintfs(b, "{\"layout\":\"%s\",\"fact\":%.3f,%s\"nodes\":[", layoutname(n->layout),
+		n->fact, n == selcont() ? "\"focused\":true," : "");
 	for (ch = n->first; ch; ch = ch->next) {
 		if (!first)
 			sputs(b, ",");
@@ -243,6 +248,8 @@ ipcget(Str *b, const char *what)
 			sputs(b, "null");
 	} else if (!strcmp(what, "layouts")) {
 		layoutsjson(b);
+	} else if (!strcmp(what, "blocks")) {
+		blocksjson(b);
 	} else if (!strcmp(what, "rules")) {
 		rulesjson(b);
 	} else
@@ -351,7 +358,7 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 #define IS(S) (!strcmp(argv[0], (S)))
 #define NEED(N) do { if (argc < (N) + 1) return "missing argument"; } while (0)
 	if (IS("get_tasks") || IS("get_tags") || IS("get_windows") || IS("get_tree")
-	|| IS("get_focused") || IS("get_layouts") || IS("get_rules")) {
+	|| IS("get_focused") || IS("get_layouts") || IS("get_rules") || IS("get_blocks")) {
 		ipcget(data, argv[0] + 4);
 	} else if (IS("subscribe")) {
 		NEED(1);
@@ -434,7 +441,11 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 		else if (!strcmp(argv[1], "next") || !strcmp(argv[1], "prev")) {
 			a.i = argv[1][0] == 'n' ? 1 : -1;
 			focusstack(&a);
-		} else if (!strcmp(argv[1], "id")) {
+		} else if (!strcmp(argv[1], "parent"))
+			focusparent(&a);
+		else if (!strcmp(argv[1], "child"))
+			focuschild(&a);
+		else if (!strcmp(argv[1], "id")) {
 			NEED(2);
 			if (!(c = wintoclient((Window)strtoul(argv[2], NULL, 0))) || c->win != (Window)strtoul(argv[2], NULL, 0))
 				return "no such window";
@@ -480,6 +491,19 @@ ipccommand(char *line, Str *data, unsigned int *subscribe)
 		if (!c)
 			return "no focused window";
 		togglefloating(&a);
+	} else if (IS("sticky")) {
+		if (!c)
+			return "no focused window";
+		togglesticky(&a);
+	} else if (IS("block")) {
+		NEED(2);
+		if (strcmp(argv[1], "refresh"))
+			return "block refresh <name|all>";
+		return blockrefresh(argv[2]);
+	} else if (IS("menu")) {
+		if (!c)
+			return "no focused window";
+		winmenu(&a);
 	} else if (IS("fullscreen")) {
 		if (!c)
 			return "no focused window";

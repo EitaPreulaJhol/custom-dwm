@@ -38,7 +38,11 @@ queries answer their data.
 .TP
 .B get_tree
 the tree of the workspace shown on each monitor: containers with
-.BR layout " (splith, splitv, stacked, tabbed), " fact " and " nodes ,
+.BR layout " (splith, splitv, stacked, tabbed), " fact " and " nodes
+(and
+.B focused
+true on the container that has the focus after
+.BR "focus parent" ),
 windows as in
 .BR get_windows .
 .TP
@@ -55,13 +59,23 @@ the tags of the focused monitor in the active task:
 every managed window:
 .BR id ", " title ", " class ", " instance ", " task ", " tasknum ", " tag
 (0: every tag),
-.BR monitor ", " floating ", " fullscreen ", " minimized ", " urgent ", " focused .
+.BR monitor ", " floating ", " fullscreen ", " minimized ", " urgent ", " sticky ,
+.B swallowed
+(the id of the terminal it took the place of, or 0) and
+.BR focused .
 .TP
 .B get_focused
 the focused window, or null.
 .TP
 .B get_layouts
 the names of the saved layouts.
+.TP
+.B get_blocks
+the status blocks:
+.BR name ", " text ,
+and
+.BR x " and " width
+on the focused monitor's bar (\-1 and 0 when not drawn).
 .TP
 .B get_rules
 the rules added with
@@ -88,6 +102,18 @@ between the tiled and the floating windows.
 .TP
 .BI "focus id " window
 that window, showing its task and tag (a minimized one is restored).
+.TP
+.BR "focus parent" | child
+i3's focus parent (Mod\-a) and focus child (Mod\-Shift\-a).
+.TP
+.B sticky
+toggle sticky for the focused window (Mod\-p).
+.TP
+.B menu
+open the window menu of the focused window (Alt\-space).
+.TP
+.BR "block refresh " \fIname\fR | all
+refresh that status block now (say after a volume key).
 .TP
 .BR "move left" | right | up | down
 move the focused window, as Mod\-Shift\-arrows.
