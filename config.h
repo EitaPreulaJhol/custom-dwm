@@ -157,13 +157,15 @@ static const char *noswallow[] = { "Xephyr", "Xmessage" }; /* never swallow for 
 static const int swallowfloating = 0; /* 1: floating windows (dialogs...) swallow too */
 
 /* status blocks, left of the status text (the clock): built in
- * (blockbattery) or the first line a command prints, refreshed every
+ * (blockbattery; blockkeyboard: the XKB layout in use, refreshed when it
+ * changes) or the first line a command prints, refreshed every
  * interval seconds (0: only by dwm-msg block refresh NAME). A click runs
  * the block's click command with $BUTTON set (1 left, 2 middle, 3 right,
  * 4/5 wheel) and refreshes it. Empty blocks are not drawn. */
 static const char blockpowerdir[] = "/sys/class/power_supply"; /* blockbattery: BAT* in here */
 static const StatusBlock statusblocks[] = {
 	/* name       built in       command     interval  click */
+	{ "keyboard", blockkeyboard, NULL,       0,        NULL },
 	{ "battery",  blockbattery,  NULL,       30,       NULL },
 };
 

@@ -410,8 +410,18 @@ the hashes, so the same checkout must produce the same bytes.
 | Path | Purpose |
 |---|---|
 | `config.h` | the deployed configuration |
-| `ipc.c` | the IPC socket (included by `dwm.c`) |
-| `menu.c`, `search.c`, `status.c` | window menu, window search, status blocks (included by `dwm.c`) |
+| `dwm.c` | core: setup, events, clients, focus, monitors, the event loop |
+| `bar.c` | text widths, window icons, the bar and its taskbar |
+| `tree.c`, `deco.c`, `treeresize.c` | the container tree, its title strips and title bars, resizing it with the mouse |
+| `mouse.c`, `outline.c` | moving/resizing with the mouse (edge snap, vblank pacing), the focus outline |
+| `state.c`, `tasks.c` | restart state, tasks and the bar prompt |
+| `swallow.c`, `dock.c` | swallowing, docks and struts |
+| `overview.c`, `colorpick.c`, `alttab.c`, `menu.c`, `search.c` | overview, task colour picker, Alt+Tab, window menu, window search |
+| `comp.c`, `launcher.c`, `status.c` | compositor, launcher, status blocks |
+| `ipc.c`, `layouts.c` | the IPC socket, saved layouts and run-time rules |
+
+The `.c` files other than `drw.c`, `icontheme.c`, `util.c` and `dwm-msg.c`
+are included by `dwm.c` (one translation unit, every function static).
 | `dwm-msg.c` | the IPC client |
 | `nanosvg/` | bundled SVG parser and rasterizer (zlib license) |
 | `patches/` | upstream patches applied verbatim (`systray`) |

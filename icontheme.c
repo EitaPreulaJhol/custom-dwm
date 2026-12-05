@@ -25,8 +25,12 @@
 #pragma GCC diagnostic ignored "-Wpedantic"
 #define NANOSVG_IMPLEMENTATION
 #define NANOSVGRAST_IMPLEMENTATION
+/* bundled as is: its own warnings are not ours */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
 #include "nanosvg/nanosvg.h"
 #include "nanosvg/nanosvgrast.h"
+#pragma GCC diagnostic pop
 #pragma GCC diagnostic pop
 
 #include "icontheme.h"
@@ -670,10 +674,10 @@ iconthemeicon(const char *name, const char *theme, int size, int *w, int *h)
 		n = strlen(path);
 		if (n + 5 >= (int)sizeof path)
 			continue;
-		strcpy(path + n, ".png");
+		memcpy(path + n, ".png", 5);
 		if ((p = lnload(path, 0, size, w, h)))
 			return p;
-		strcpy(path + n, ".svg");
+		memcpy(path + n, ".svg", 5);
 		if ((p = lnload(path, 1, size, w, h)))
 			return p;
 	}

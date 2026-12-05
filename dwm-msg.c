@@ -256,10 +256,10 @@ main(int argc, char *argv[])
 	islauncher = !strcmp(argv[i], "launcher");
 	if (islauncher) {
 		/* each flag quoted; --dmenu sends stdin through a file */
-		if (!(cmd = malloc(len = 16)))
+		if (!(cmd = malloc(16)))
 			return 1;
-		strcpy(cmd, "launcher");
-		len = strlen(cmd);
+		len = sizeof "launcher" - 1;
+		memcpy(cmd, "launcher", len + 1);
 		for (k = i + 1; k < argc; k++) {
 			if (!strcmp(argv[k], "-d") || !strcmp(argv[k], "--dmenu"))
 				dmenu = 1;
@@ -277,20 +277,24 @@ main(int argc, char *argv[])
 		}
 		if (!(cmd = realloc(cmd, len + 2)))
 			return 1;
-		strcpy(cmd + len, "\n");
+		cmd[len] = '\n';
+		cmd[len + 1] = '\0';
 	} else {
 		/* the command: the remaining arguments joined by spaces */
 		for (cap = 2, subscribe = i; subscribe < argc; subscribe++)
 			cap += strlen(argv[subscribe]) + 1;
 		if (!(cmd = malloc(cap)))
 			return 1;
-		cmd[0] = '\0';
-		for (subscribe = i; subscribe < argc; subscribe++) {
+		for (len = 0, subscribe = i; subscribe < argc; subscribe++) {
+			size_t al = strlen(argv[subscribe]);
+
 			if (subscribe > i)
-				strcat(cmd, " ");
-			strcat(cmd, argv[subscribe]);
+				cmd[len++] = ' ';
+			memcpy(cmd + len, argv[subscribe], al);
+			len += al;
 		}
-		strcat(cmd, "\n");
+		cmd[len++] = '\n';
+		cmd[len] = '\0';
 	}
 	subscribe = !strncmp(cmd, "subscribe", 9);
 

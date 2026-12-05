@@ -228,9 +228,11 @@ static void lndraw(void);
 static char *
 lnstrdup(const char *s)
 {
-	char *d = ecalloc(1, strlen(s ? s : "") + 1);
+	size_t n = s ? strlen(s) : 0;
+	char *d = ecalloc(1, n + 1);
 
-	strcpy(d, s ? s : "");
+	if (n)
+		memcpy(d, s, n);
 	return d;
 }
 
@@ -1384,10 +1386,11 @@ lnaddlist(char **out, size_t *len, const char *list)
 		memcpy(tmp, p, n);
 		tmp[n] = '\0';
 		u = lnunescape(tmp);
-		*out = erealloc(*out, *len + strlen(u) + 2);
+		n = strlen(u);
+		*out = erealloc(*out, *len + n + 2);
 		(*out)[(*len)++] = ' ';
-		strcpy(*out + *len, u);
-		*len += strlen(u);
+		memcpy(*out + *len, u, n + 1);
+		*len += n;
 		free(u);
 	}
 }
@@ -1525,10 +1528,12 @@ lnparsedesktop(const char *path, const char *id, char **desk, int ndesk,
 	s = lnstrdup(name);
 	len = strlen(s);
 	if ((t = lnlocalized(kv, nkv, "GenericName")) && *t) {
-		s = erealloc(s, len + strlen(t) + 2);
+		size_t tl = strlen(t);
+
+		s = erealloc(s, len + tl + 2);
 		s[len++] = ' ';
-		strcpy(s + len, t);
-		len += strlen(t);
+		memcpy(s + len, t, tl + 1);
+		len += tl;
 	}
 	free(t);
 	/* Keywords is a localized list: pick the raw value, split it after */
@@ -3528,14 +3533,17 @@ lnbuildexec(const LnEntry *e, const char **err)
 					skip = 1;
 				break;
 			case 'c':
-				x = erealloc(x, strlen(a) + len + strlen(e->name) + strlen(e->source) + 2);
-				strcpy(x + len, e->name);
-				len += strlen(e->name);
+			case 'k': {
+				const char *s = *p == 'c' ? e->name : e->source;
+				size_t sl = strlen(s);
+
+				/* room for s, the rest of the token (each other
+				 * byte adds at most one) and the NUL */
+				x = erealloc(x, len + sl + strlen(p + 1) + 1);
+				memcpy(x + len, s, sl);
+				len += sl;
 				break;
-			case 'k':
-				strcpy(x + len, e->source);
-				len += strlen(e->source);
-				break;
+			}
 			case 'i':
 				if (e->icon) {
 					lnpush(&v, &n, "--icon");

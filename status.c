@@ -4,7 +4,8 @@
  *
  * statusblocks[] in config.h puts blocks left of the status text (the
  * clock that dwm-clock sets with xsetroot): each one is built in (battery:
- * read from /sys, no process) or the first line a command prints, refreshed
+ * read from /sys, no process; keyboard: the XKB layout in use, refreshed
+ * when it changes) or the first line a command prints, refreshed
  * every `interval` seconds. Commands run in the
  * background: run() waits for their output with the X connection, so a
  * slow one never holds the bar up. A click on a block runs its click
@@ -27,6 +28,7 @@ typedef struct {
 } BlockState;
 
 static BlockState blockstate[MAXBLOCKS];
+static int xkbevent = -1; /* XKB event base, -1: no XKB */
 
 static int
 nblocks(void)
@@ -102,6 +104,135 @@ blockbattery(char *out, size_t size)
 		snprintf(out, size, "BAT %d%%%s", sum / n, charging ? "+" : "");
 }
 
+/* Is a part of the XKB symbols name (its file, before any "(variant)")
+ * an option rather than a layout? */
+static int
+kbnotlayout(const char *s, size_t n)
+{
+	static const char *const opts[] = {
+		"pc", "inet", "group", "compose", "ctrl", "altwin", "capslock",
+		"caps", "terminate", "level3", "level5", "lv3", "lv5", "keypad",
+		"kpdl", "nbsp", "srvr_ctrl", "shift", "eurosign", "rupeesign",
+		"japan", "korean", "evdev", "mod_led", "typo", "numpad", "esperanto",
+	};
+	size_t i;
+
+	for (i = 0; i < LENGTH(opts); i++)
+		if (strlen(opts[i]) == n && !strncmp(opts[i], s, n))
+			return 1;
+	return 0;
+}
+
+/* The group (1 based) of a layout part of the XKB symbols name, ":N"
+ * after its name and variant, 1 without; 0 when it is no layout. p..e is
+ * the part, n the length of its name. */
+static long
+kbgroupof(const char *p, const char *e, size_t n)
+{
+	const char *v;
+	char *end;
+	long g;
+
+	if (!n || kbnotlayout(p, n))
+		return 0;
+	if (!(v = memchr(p, ':', (size_t)(e - p))))
+		return 1;
+	g = strtol(v + 1, &end, 10);
+	return end == v + 1 || g < 1 || g > 4 ? 0 : g; /* XKB has 4 groups */
+}
+
+/* The short name of the layout of XKB group `group` (0 based) in the
+ * symbols name of a keymap, "pc+us+br(abnt2):2+inet(evdev)" (group 0: us,
+ * 1: br), uppercased into out; "" when it has none. A group past the last
+ * layout wraps around, as XKB does with the keys (a locked group 1 kept
+ * after setxkbmap loads a single layout is that layout). */
+static void
+kblayout(const char *sym, int group, char *out, size_t size)
+{
+	const char *p, *e;
+	size_t n, i;
+	long g, ngroups = 0;
+
+	if (!size)
+		return;
+	out[0] = '\0';
+	if (!sym || group < 0)
+		return;
+	for (p = sym; *p; p = *e ? e + 1 : e) {
+		e = p + strcspn(p, "+|");
+		ngroups = MAX(ngroups, kbgroupof(p, e, strcspn(p, "(:+|")));
+	}
+	if (!ngroups)
+		return;
+	group = (int)(group % ngroups);
+	for (p = sym; *p; p = *e ? e + 1 : e) {
+		e = p + strcspn(p, "+|");
+		n = strcspn(p, "(:+|");
+		if ((g = kbgroupof(p, e, n)) != group + 1)
+			continue;
+		if (n >= size)
+			n = size - 1;
+		for (i = 0; i < n; i++)
+			out[i] = (char)toupper((unsigned char)p[i]);
+		out[n] = '\0';
+		return;
+	}
+}
+
+/* Built in: the keyboard layout in use (the XKB group's layout, "US",
+ * "BR"); nothing without XKB. Refreshed when the layout changes. */
+static void
+blockkeyboard(char *out, size_t size)
+{
+	XkbStateRec st;
+	XkbDescPtr kb;
+	char *sym;
+
+	out[0] = '\0';
+	if (xkbevent < 0 || XkbGetState(dpy, XkbUseCoreKbd, &st) != Success)
+		return;
+	if (!(kb = XkbAllocKeyboard()))
+		return;
+	if (XkbGetNames(dpy, XkbSymbolsNameMask, kb) == Success
+	&& kb->names && kb->names->symbols
+	&& (sym = XGetAtomName(dpy, kb->names->symbols))) {
+		kblayout(sym, st.group, out, size);
+		XFree(sym);
+	}
+	XkbFreeKeyboard(kb, 0, True);
+}
+
+/* Listen to XKB for layout changes: a group switch, or a new keymap
+ * (setxkbmap). */
+static void
+blockxkbsetup(void)
+{
+	int op, err, maj = XkbMajorVersion, min = XkbMinorVersion;
+	unsigned long names = XkbNewKeyboardNotifyMask | XkbNamesNotifyMask;
+
+	if (!XkbQueryExtension(dpy, &op, &xkbevent, &err, &maj, &min)) {
+		xkbevent = -1;
+		return;
+	}
+	XkbSelectEvents(dpy, XkbUseCoreKbd, names, names);
+	XkbSelectEventDetails(dpy, XkbUseCoreKbd, XkbStateNotify,
+		XkbGroupStateMask, XkbGroupStateMask);
+}
+
+/* An XKB event refreshes the keyboard blocks; 1 when ev was one. */
+int
+blockxkb(XEvent *ev)
+{
+	int i;
+
+	if (xkbevent < 0 || ev->type != xkbevent)
+		return 0;
+	for (i = 0; i < nblocks(); i++)
+		if (statusblocks[i].func == blockkeyboard)
+			blockstate[i].due = 0;
+	return 1;
+}
+
 /* Stop block i's command (it ran too long, or dwm is going). */
 static void
 blockstop(int i)
@@ -152,6 +283,7 @@ blocksetup(void)
 		blockstate[i].fd = -1;
 		blockstate[i].due = 0;
 	}
+	blockxkbsetup();
 }
 
 void

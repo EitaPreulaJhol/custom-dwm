@@ -42,6 +42,11 @@ COMPOSITORFLAGS = -DCOMPOSITOR
 RANDRLIBS  = -lXrandr
 RANDRFLAGS = -DRANDR
 
+# sanitizers, empty by default; the CI's sanitize jobs build with
+#   make SANFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
+# (or set SANFLAGS in the environment: the tests rebuild with it too)
+SANFLAGS ?=
+
 # includes and libs
 INCS = -I${X11INC} -I${FREETYPEINC}
 LIBS = -L${X11LIB} -lX11 -lXext ${XINERAMALIBS} ${FREETYPELIBS} ${ICONTHEMELIBS} ${PRESENTLIBS} ${COMPOSITORLIBS} ${RANDRLIBS} -lm
@@ -49,8 +54,8 @@ LIBS = -L${X11LIB} -lX11 -lXext ${XINERAMALIBS} ${FREETYPELIBS} ${ICONTHEMELIBS}
 # flags
 CPPFLAGS = -D_DEFAULT_SOURCE -D_BSD_SOURCE -D_XOPEN_SOURCE=700L -DVERSION=\"${VERSION}\" ${XINERAMAFLAGS} ${ICONTHEMEFLAGS} ${PRESENTFLAGS} ${COMPOSITORFLAGS} ${RANDRFLAGS}
 #CFLAGS   = -g -std=c99 -pedantic -Wall -O0 ${INCS} ${CPPFLAGS}
-CFLAGS   = -std=c99 -pedantic -Wall -Wno-deprecated-declarations -Os ${INCS} ${CPPFLAGS}
-LDFLAGS  = ${LIBS}
+CFLAGS   = -std=c99 -pedantic -Wall -Wextra -Wno-deprecated-declarations -Os ${INCS} ${CPPFLAGS} ${SANFLAGS}
+LDFLAGS  = ${LIBS} ${SANFLAGS}
 
 # Solaris
 #CFLAGS = -fast ${INCS} -DVERSION=\"${VERSION}\"

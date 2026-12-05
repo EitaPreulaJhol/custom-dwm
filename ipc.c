@@ -171,7 +171,22 @@ jsonnode(Str *b, Node *n)
 		first = 0;
 		jsonnode(b, ch);
 	}
-	sputs(b, "]}");
+	sputs(b, "]");
+	if (n->isfloat)
+		sprintfs(b, ",\"rect\":{\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d}",
+			n->fx, n->fy, n->fw, n->fh);
+	if (n->floats && n->floats->first) {
+		/* i3's floating_nodes: the workspace's floating containers */
+		sputs(b, ",\"floating_nodes\":[");
+		for (first = 1, ch = n->floats->first; ch; ch = ch->next) {
+			if (!first)
+				sputs(b, ",");
+			first = 0;
+			jsonnode(b, ch);
+		}
+		sputs(b, "]");
+	}
+	sputs(b, "}");
 }
 
 static void
@@ -713,8 +728,8 @@ ipcread(int i)
 			break;
 		}
 		*nl = '\0';
-		line = ecalloc(1, strlen(cl->buf) + 1);
-		strcpy(line, cl->buf);
+		line = ecalloc(1, (size_t)(nl - cl->buf) + 1);
+		memcpy(line, cl->buf, (size_t)(nl - cl->buf));
 		memmove(cl->buf, nl + 1, cl->len - (nl + 1 - cl->buf) + 1);
 		cl->len -= nl + 1 - cl->buf;
 		if (line[0] && line[strlen(line) - 1] == '\r')

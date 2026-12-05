@@ -8,6 +8,8 @@ DESTDIR ?=
 
 SRC = drw.c dwm.c icontheme.c util.c
 OBJ = ${SRC:.c=.o}
+# included by dwm.c (one translation unit)
+INC = bar.c mouse.c outline.c state.c tree.c deco.c treeresize.c swallow.c dock.c tasks.c overview.c colorpick.c floatcont.c sync.c ipc.c layouts.c alttab.c comp.c launcher.c menu.c search.c status.c
 
 all: dwm dwm-msg
 
@@ -15,7 +17,7 @@ all: dwm dwm-msg
 	${CC} -c ${CFLAGS} $<
 
 ${OBJ}: config.mk
-dwm.o: config.h drw.h icontheme.h launcher.h util.h ipc.c layouts.c alttab.c comp.c launcher.c menu.c search.c status.c
+dwm.o: config.h drw.h icontheme.h launcher.h util.h ${INC}
 icontheme.o: icontheme.h util.h nanosvg/nanosvg.h nanosvg/nanosvgrast.h
 drw.o: drw.h util.h
 util.o: util.h
@@ -26,13 +28,25 @@ dwm: ${OBJ}
 dwm-msg: dwm-msg.c config.mk
 	${CC} ${CFLAGS} -o $@ dwm-msg.c -L${X11LIB} -lX11
 
+# libFuzzer harnesses (fuzz/fuzz.c), one binary per parser: run one with
+#   fuzz/fuzz-desktop -max_total_time=60 fuzz/corpus/desktop
+FUZZTARGETS = desktop toml flags rule tree kbd trunc
+FUZZCC ?= clang
+FUZZFLAGS = -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
+
+fuzz: ${FUZZTARGETS:%=fuzz/fuzz-%}
+
+fuzz/fuzz-%: fuzz/fuzz.c dwm.c ${INC} drw.c drw.h icontheme.c icontheme.h util.c util.h config.h config.mk
+	${FUZZCC} ${FUZZFLAGS} ${INCS} ${CPPFLAGS} -DFUZZ_$$(echo $* | tr a-z A-Z) \
+		-o $@ fuzz/fuzz.c drw.c icontheme.c util.c ${LIBS}
+
 clean:
-	rm -f dwm dwm-msg ${OBJ} dwm-${VERSION}.tar.gz
+	rm -f dwm dwm-msg ${OBJ} dwm-${VERSION}.tar.gz ${FUZZTARGETS:%=fuzz/fuzz-%}
 
 dist: clean
 	mkdir -p dwm-${VERSION}
 	cp -R LICENSE Makefile README.md config.h config.mk\
-		dwm.1 dwm-msg.1 drw.h icontheme.h launcher.h util.h ipc.c layouts.c alttab.c comp.c launcher.c menu.c search.c status.c dwm-msg.c ${SRC} transient.c patches integration nanosvg \
+		dwm.1 dwm-msg.1 drw.h icontheme.h launcher.h util.h ${INC} dwm-msg.c ${SRC} transient.c patches integration nanosvg \
 		dwm-${VERSION}
 	tar -cf dwm-${VERSION}.tar dwm-${VERSION}
 	gzip dwm-${VERSION}.tar
@@ -69,4 +83,4 @@ uninstall:
 	rm -f "${DESTDIR}${BINDIR}/dwm" "${DESTDIR}${BINDIR}/dwm-msg" \
 		"${DESTDIR}${MANPREFIX}/man1/dwm.1" "${DESTDIR}${MANPREFIX}/man1/dwm-msg.1"
 
-.PHONY: all clean dist install install-wm install-session install-local uninstall
+.PHONY: all fuzz clean dist install install-wm install-session install-local uninstall

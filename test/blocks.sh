@@ -1,6 +1,6 @@
 #!/bin/sh
-# Status blocks: the built-in battery block (read from a fake /sys) and a
-# command block the test adds, refreshes by interval and by dwm-msg, and
+# Status blocks: the built-in battery block (read from a fake /sys), the
+# built-in keyboard layout block (XKB) and a command block the test adds, refreshes by interval and by dwm-msg, and
 # clicks running the block's command with $BUTTON. Builds a copy of the
 # sources pointing the blocks at the fakes, so the checkout is left as is.
 # Exits non-zero on failure.
@@ -16,6 +16,7 @@ sed -i -e 's|"/sys/class/power_supply"|"/tmp/fake/power"|' \
 grep -q 'volclick' config.h || { echo "statusblocks not found in config.h"; exit 1; }
 make -s clean all || exit 1
 cc -O2 -o /tmp/setbg test/setbg.c -lX11 || exit 1
+cc -O2 -o /tmp/kbgroup test/kbgroup.c -lX11 || exit 1
 
 rm -rf /tmp/fake
 mkdir -p /tmp/fake/power/BAT0 /tmp/fake/power/AC
@@ -108,7 +109,19 @@ sleep 0.8
 check "wheel: \$BUTTON 4" "1 4" "$(tr '\n' ' ' </tmp/fake/clicks | sed 's/ $//')"
 check "wheel: louder" "VOL 45% muted" "$(block volume text)"
 
-# 5. a battery that goes away hides its block
+# 5. the keyboard layout: the group's layout, again when it changes
+setxkbmap -layout us,br -variant ,abnt2
+sleep 0.3
+check "keyboard: first group" "US" "$(block keyboard text)"
+/tmp/kbgroup 1
+sleep 0.3
+check "keyboard: group switch" "BR" "$(block keyboard text)"
+setxkbmap -layout de
+sleep 0.3
+check "keyboard: new keymap" "DE" "$(block keyboard text)"
+check "keyboard: drawn" yes "$([ "$(block keyboard x)" -gt 0 ] && echo yes)"
+
+# 6. a battery that goes away hides its block
 rm -rf /tmp/fake/power/BAT0
 ./dwm-msg block refresh all >/dev/null
 sleep 0.3
