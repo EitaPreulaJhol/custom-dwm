@@ -60,12 +60,25 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   share the room and the rest keep theirs (i3). `Button1` on the desktop
   between two tiled windows drags that gap; the pointer shows a double arrow
   over it.
+- **Floating containers** - `Mod+space` with a container focused (`Mod+a`)
+  floats the whole container, as i3 does: it leaves the tree with its
+  layout and windows and is laid out in a rectangle of its own above the
+  tiled windows (its size, at most `floatmaxw` x `floatmaxh`, centred). The
+  tree keys act inside it (split, layout, focus, focus parent, resize mode),
+  while dragging, moving or resizing any of its windows (mouse, move mode,
+  `Mod+Shift+arrows`) moves or resizes all of it; a window opened while one
+  of its windows has the focus joins it. `Mod+space` on the container tiles
+  it again after the focused tiled window; on one of its windows it tiles
+  that window alone. Kept across restarts; `get_tree` lists them as
+  `floating_nodes`.
 - **Bar and taskbar** - 10 tags with the orange active frame, occupied dot,
   clock, 16px tray; taskbar items show real icons, titles, and an orange frame
   on the focused window.
 - **Status blocks** - `statusblocks` in `config.h` puts blocks left of the
   clock: built in (`blockbattery`: the batteries' charge, `+` while
-  charging, nothing without one) or the first line a command prints (e.g.
+  charging, nothing without one; `blockkeyboard`: the XKB layout in use,
+  `US`, `BR`, refreshed as soon as it changes, by a layout switch or
+  `setxkbmap`) or the first line a command prints (e.g.
   `dwm-volume`, the volume through `wpctl`, or `pactl`), each refreshed
   every `interval` seconds; commands run in the background, so a slow one
   never holds the bar up. A click runs the block's click command with
@@ -223,7 +236,11 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   named `task:tag`; `_NET_NUMBER_OF_DESKTOPS`,
   `_NET_DESKTOP_NAMES`, `_NET_CURRENT_DESKTOP`, `_NET_WM_DESKTOP`, all also
   settable by pagers), plus `_NET_CLOSE_WINDOW`, `_NET_WM_MOVERESIZE` (CSD
-  apps dragging their own title bar) and `_NET_FRAME_EXTENTS`.
+  apps dragging their own title bar), `_NET_FRAME_EXTENTS` and
+  `_NET_WM_SYNC_REQUEST`: a window that takes it gets a request before each
+  new size, and a mouse resize sends it no new size before it has drawn the
+  last one (100 ms at most), so it keeps up with the pointer instead of
+  lagging behind a queue of sizes.
 - **Restart** - `Mod+Shift+r` (or `dwm-restart`, i.e. SIGHUP) re-execs dwm in
   place and keeps every window's tags, monitor, floating state and size, the
   window order, the tasks, each tag's layout and factors, the viewed tags and
@@ -235,9 +252,8 @@ the focus.
 - **Session** - `integration/` has autostart, the clock, in-place restart, the
   exit confirmation, and the xsession selector.
 
-Known gaps: a focused container cannot float (`Mod+space` floats its
-window); compressed `.svgz` icons and SVG features nanosvg does not render
-(text, filters) are not shown.
+Known gaps: compressed `.svgz` icons and SVG features nanosvg does not
+render (text, filters) are not shown.
 
 ## Build and install
 
@@ -323,7 +339,7 @@ keeps crashing) and logs its errors to `~/.dwm/dwm.log`. `dwm-restart` and
 | `Mod+p` | sticky on / off |
 | `Alt+Space` | window menu of the focused window |
 | `Mod+o` | task overview |
-| `Mod+space` / `Mod+Shift+space` | toggle floating / focus the other |
+| `Mod+space` / `Mod+Shift+space` | toggle floating (the whole container after `Mod+a`) / focus the other |
 | `Mod+Shift+f` | fullscreen |
 | `Mod+1..0` / `Mod+Shift+1..0` | view / move to tags 1–10 |
 | `Mod+Tab` | previous tag |
@@ -359,9 +375,21 @@ minimized, a minimized one restored) and can be dragged onto a tag or a task to 
 
 The Docker harness runs dwm in Xvfb; it never touches the live session.
 GitHub Actions (`.github/workflows/tests.yml`) builds the image, checks that
-`make` has no warnings and runs every `test/*.sh` below in its own job on
-each push and pull request; the reports and screenshots of a failing test
-are kept as the `out-<test>` artifact.
+`make` (`-Wall -Wextra`) has no warnings and runs every `test/*.sh` below in
+its own job on each push and pull request, once as built and once with
+AddressSanitizer and UndefinedBehaviorSanitizer (a report in the dwm log
+fails the job); the reports and screenshots of a failing test are kept as
+the `out-<test>` artifact. For a sanitized build at home:
+`make SANFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"`
+(set `SANFLAGS` in the environment and the test scripts' own rebuilds use
+it too).
+
+`make fuzz` builds libFuzzer harnesses (clang, `fuzz/fuzz.c`) for the
+parsers of what other programs and files give dwm: `.desktop` files and
+their `Exec` lines, the launcher's TOML file and flags, run-time rules,
+`_DWM_TREE` as read back at a restart, XKB symbols names and title
+truncation. Each runs with `fuzz/fuzz-<target> -max_total_time=60
+fuzz/corpus/<target>`; CI runs each one for five minutes.
 
 ```sh
 docker build -t dwm-test:local -f test/Dockerfile test/
@@ -398,7 +426,9 @@ their gaps with the mouse and focus parent/child; `test/sticky.sh` sticky
 windows, edge snapping and docks; `test/swallow.sh` swallowing (on a copy
 built with its test terminal); `test/menu.sh` the window menu and searching
 in the overview and Alt+Tab; `test/blocks.sh` the status blocks (on a copy
-pointed at a fake `/sys`).
+pointed at a fake `/sys`) and the keyboard layout block; `test/sync.sh`
+`_NET_WM_SYNC_REQUEST` (a slow test client resized with the mouse);
+`test/floatcont.sh` floating containers.
 
 The audit job (`test/audit.sh`) checks the sources and scripts for network
 and telemetry primitives, unexpected `exec` callers, URLs, zero-width
@@ -414,6 +444,8 @@ the hashes, so the same checkout must produce the same bytes.
 | `bar.c` | text widths, window icons, the bar and its taskbar |
 | `tree.c`, `deco.c`, `treeresize.c` | the container tree, its title strips and title bars, resizing it with the mouse |
 | `mouse.c`, `outline.c` | moving/resizing with the mouse (edge snap, vblank pacing), the focus outline |
+| `floatcont.c`, `sync.c` | floating containers, `_NET_WM_SYNC_REQUEST` |
+| `fuzz/` | libFuzzer harnesses and their seeds (`make fuzz`) |
 | `state.c`, `tasks.c` | restart state, tasks and the bar prompt |
 | `swallow.c`, `dock.c` | swallowing, docks and struts |
 | `overview.c`, `colorpick.c`, `alttab.c`, `menu.c`, `search.c` | overview, task colour picker, Alt+Tab, window menu, window search |

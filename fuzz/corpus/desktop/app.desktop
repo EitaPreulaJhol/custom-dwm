@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Name[pt_BR]=Editor de texto
+GenericName=Editor
+Keywords=text;edit;
+Categories=Utility;TextEditor;
+Exec=editor --class %c --file %k %U
+Icon=accessories-text-editor
+Path=/tmp
+Terminal=false
+OnlyShowIn=GNOME;dwm;

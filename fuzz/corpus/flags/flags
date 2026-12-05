@@ -1,0 +1,11 @@
+--theme
+nord
+-b
+--width
+60%
+--align
+center
+--match
+prefix
+-p
+Run: 

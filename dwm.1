@@ -186,7 +186,9 @@ in config.h puts blocks left of the status text: built in
 .RB ( blockbattery :
 the charge of the batteries,
 .B +
-while charging, nothing without one) or the first line a command prints
+while charging, nothing without one;
+.BR blockkeyboard :
+the XKB layout in use, refreshed when it changes) or the first line a command prints
 .RB ( dwm\-volume :
 the volume through wpctl or pactl), each refreshed every
 .I interval
@@ -323,7 +325,12 @@ Alt still held keeps the windows that match, best first.
 .B Mod\-space
 Toggle the focused window between tiled and floating. A window that becomes
 floating gets back the size it asked for when it was mapped, centered on the
-monitor.
+monitor. With a container focused (Mod\-a) the whole container floats: it
+leaves the tree with its layout and windows and is laid out in a rectangle
+of its own, centred; the tree keys act inside it, moving, dragging or
+resizing any of its windows moves or resizes all of it, and a window opened
+from it joins it. Mod\-space on the floating container tiles it again; on
+one of its windows, that window alone.
 .TP
 .B Mod\-Shift\-space
 Move the focus between the tiled and the floating windows.
@@ -533,7 +540,7 @@ installs the binary and this page under ~/.local and the session files under
 .BR xsetroot (1),
 .BR i3 (1)
 .SH ISSUES
-A focused container cannot float (Mod\-space floats its window). SVG icons are rendered with nanosvg, which has no text or filters;
+SVG icons are rendered with nanosvg, which has no text or filters;
 compressed .svgz icons are not read.
 .SH BUGS
 This is a personal build; report problems to its maintainer, not to

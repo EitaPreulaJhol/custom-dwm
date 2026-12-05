@@ -1,0 +1,13 @@
+[bar]
+edge = "top"
+offset = 4
+width = "60%"
+align = "center"
+
+[colors]
+background = "#1e1e2e"
+selection_border = "#ff8c00cc"
+
+[behavior]
+match_mode = "fuzzy"
+terminal = "st -e"

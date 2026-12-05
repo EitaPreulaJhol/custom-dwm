@@ -72,6 +72,8 @@ jobs:
 
   # Each test script runs dwm in its own Xvfb inside the container and
   # exits non-zero on failure; its /out (reports, screenshots) is kept.
+  # Every test also runs on a build with ASan and UBSan (san: asan): a
+  # report in the dwm log fails it even when the checks passed.
   test:
     needs: image
     runs-on: ubuntu-latest
@@ -83,6 +85,7 @@ jobs:
                taglayouts, tasks, taskcolor, taskdrag, titlebar, tree, ipc, vsync, comp,
                thumbs, layouts, launcher, treeresize, sticky, swallow, menu, blocks,
                sync, floatcont]
+        san: ['', asan]
         include:
           # fixed.sh also covers the isfixed/hints path, without a rule
           - test: fixed-hints
@@ -98,11 +101,17 @@ jobs:
       - name: test/${{ matrix.script || matrix.test }}.sh
         env:
           FIXED_CLASS: ${{ matrix.fixed_class }}
+          # config.mk takes SANFLAGS from the environment, so the
+          # scripts' own rebuilds are instrumented too
+          SANFLAGS: ${{ matrix.san && '-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g' || '' }}
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1
         run: |
           mkdir -p out
           # session.sh runs the installed binary without building it
-          docker run --rm -e FIXED_CLASS -v "$PWD":/src -v "$PWD/out":/out -w /src \
-            dwm-test:local sh -c 'make -s all >/dev/null && sh test/${{ matrix.script || matrix.test }}.sh; s=$?; echo "== dwm log"; cat /tmp/dwm.log 2>/dev/null; exit $s'
+          docker run --rm -e FIXED_CLASS -e SANFLAGS -e ASAN_OPTIONS -e UBSAN_OPTIONS \
+            -v "$PWD":/src -v "$PWD/out":/out -w /src \
+            dwm-test:local sh -c 'make -s all >/dev/null && sh test/${{ matrix.script || matrix.test }}.sh; s=$?; echo "== dwm log"; cat /tmp/dwm.log 2>/dev/null; if grep -qE "ERROR: AddressSanitizer|runtime error:" /tmp/dwm.log 2>/dev/null; then echo "::error::sanitizer report in the dwm log"; s=1; fi; exit $s'
       - name: Report
         if: always()
         run: |
@@ -115,6 +124,37 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
-          name: out-${{ matrix.test }}
+          name: out-${{ matrix.test }}${{ matrix.san && '-asan' || '' }}
+          path: out/
+          retention-days: 7
+
+  # The parsers of what other programs and files give dwm, under libFuzzer
+  # with ASan and UBSan (fuzz/fuzz.c), from the seeds in fuzz/corpus.
+  fuzz:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [desktop, toml, flags, rule, tree, kbd, trunc]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dwm-test-image
+          path: /tmp
+      - run: docker load -i /tmp/dwm-test.tar
+      - name: fuzz/fuzz-${{ matrix.target }}
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD":/src -v "$PWD/out":/out -w /src dwm-test:local sh -c '
+            make -s fuzz/fuzz-${{ matrix.target }} >/dev/null 2>&1 || exit 1
+            mkdir -p /tmp/corpus && cp fuzz/corpus/${{ matrix.target }}/* /tmp/corpus/ 2>/dev/null
+            fuzz/fuzz-${{ matrix.target }} -max_total_time=300 -artifact_prefix=/out/ /tmp/corpus'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: fuzz-${{ matrix.target }}
           path: out/
           retention-days: 7

@@ -518,6 +518,8 @@ lnset(LnConf *c, const char *sec, const char *key, const LnVal *v)
 	return err; } } while (0)
 #define UINT(dst) do { WANT('i', "an integer"); if (v->n < 0) { \
 	snprintf(err, sizeof err, "invalid value for `%s`: must not be negative", key); \
+	return err; } if (v->n > INT_MAX) { \
+	snprintf(err, sizeof err, "invalid value for `%s`: too large", key); \
 	return err; } (dst) = (int)v->n; } while (0)
 #define NUM(dst) do { WANT('f', "a number"); (dst) = v->n; } while (0)
 #define STR(dst) do { WANT('s', "a string"); lncopy((dst), sizeof (dst), v->s); } while (0)

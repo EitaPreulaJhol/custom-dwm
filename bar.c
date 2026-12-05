@@ -42,18 +42,28 @@ textwidth(const char *s)
 	return w;
 }
 
+/* Length of the UTF-8 character at s: 1 for an invalid or cut sequence,
+ * whose continuation bytes are only read while they are there (a cut one
+ * ends at the NUL). */
 static size_t
 utf8charlen(const unsigned char *s)
 {
+	size_t l, i;
+
 	if (s[0] < 0x80)
 		return 1;
 	if ((s[0] & 0xE0) == 0xC0)
-		return 2;
-	if ((s[0] & 0xF0) == 0xE0)
-		return 3;
-	if ((s[0] & 0xF8) == 0xF0)
-		return 4;
-	return 1;
+		l = 2;
+	else if ((s[0] & 0xF0) == 0xE0)
+		l = 3;
+	else if ((s[0] & 0xF8) == 0xF0)
+		l = 4;
+	else
+		return 1;
+	for (i = 1; i < l; i++)
+		if ((s[i] & 0xC0) != 0x80)
+			return 1;
+	return l;
 }
 
 /* Character-count truncation, exactly like taskbar.py's truncate(). */
@@ -80,8 +90,16 @@ truncatechars(const char *src, char *dst, size_t dstsz, int maxchars)
 		snprintf(dst, dstsz, "%s", src);
 		return;
 	}
-	if (i + strlen(ellipsis) > dstsz - 1)
+	if (dstsz < sizeof ellipsis) { /* no room even for the ellipsis */
+		dst[0] = '\0';
+		return;
+	}
+	if (i + strlen(ellipsis) > dstsz - 1) {
 		i = dstsz - strlen(ellipsis) - 1;
+		/* not in the middle of a character */
+		while (i > 0 && ((unsigned char)src[i] & 0xC0) == 0x80)
+			i--;
+	}
 	memcpy(dst, src, i);
 	memcpy(dst + i, ellipsis, sizeof ellipsis);
 }

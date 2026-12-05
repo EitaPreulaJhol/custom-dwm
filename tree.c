@@ -835,6 +835,8 @@ treeparse(const long *v, unsigned long n, unsigned long *k, long *left, int dept
 	x = v[*k + 3];
 	*k += TREENODE;
 	(*left)--;
+	if (kind < 0 || kind > 1 + 3 + 4 * SplitV)
+		return NULL; /* not a node this dwm writes */
 	node = nodenew(kind == 0);
 	node->fact = fact >= 10 && fact <= 100000 ? fact / 1000.0 : 1.0;
 	if (node->leaf) {
@@ -883,7 +885,7 @@ loadtrees(void)
 		k += 3;
 		part = idx & TREEFLOATS ? 1 : idx & TREEFLOATGEO ? 2 : 0;
 		idx &= ~(TREEFLOATS | TREEFLOATGEO);
-		if (nodes < 1 || k + nodes * TREENODE > n)
+		if (nodes < 1 || nodes > (long)((n - k) / TREENODE))
 			break;
 		if (!m || idx < 0 || idx >= ntasks * NTAGS || (part < 2 && v[k] == 0)) {
 			k += nodes * TREENODE;

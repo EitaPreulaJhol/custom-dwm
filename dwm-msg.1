@@ -44,7 +44,12 @@ the tree of the workspace shown on each monitor: containers with
 true on the container that has the focus after
 .BR "focus parent" ),
 windows as in
-.BR get_windows .
+.BR get_windows ;
+a workspace with floating containers also has
+.BR floating_nodes ,
+each one a container with its
+.B rect
+.RB ( x ", " y ", " width ", " height ).
 .TP
 .B get_tasks
 the tasks:
