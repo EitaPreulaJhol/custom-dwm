@@ -46,8 +46,9 @@ enum { LnTop, LnBottom };
 enum { LnLeft, LnCenter, LnRight };
 enum { LnPrefix, LnSubstring, LnFuzzy };
 enum { LnApps, LnPaths };
-/* item actions and outcomes */
-enum { LnNone, LnQuit, LnPrint, LnShell, LnCommand, LnApp };
+/* item actions and outcomes (LnLine: a line typed at Mod+d, run by the
+ * shell; LnShell: a dmenu --exec line, run by the shell as it is) */
+enum { LnNone, LnQuit, LnPrint, LnShell, LnLine, LnCommand, LnApp };
 /* colours, in the order of the theme palettes */
 enum { CBg, CFg, CPrompt, CInput, CCursor, CPlaceholder, CSelBg, CSelFg,
        CScroll, CHighlight, CPanelBorder, CSelBorder, CInputBorder, CInputBg,
@@ -131,6 +132,8 @@ typedef struct {
 	double cursor_width, padding, gap, item_gap, item_padding;
 	int match_mode, case_sensitive, sort;
 	char terminal[LNSTR];
+	char termlist[LNSTR]; /* behavior.terminal_commands */
+	char guilist[LNSTR];  /* behavior.gui_commands */
 	int print_selection;
 	char shell[LNSTR];
 	char fallback_icon[128];
@@ -621,6 +624,10 @@ lnset(LnConf *c, const char *sec, const char *key, const LnVal *v)
 			BOOL(c->sort);
 		else if (IS("terminal"))
 			STR(c->terminal);
+		else if (IS("terminal_commands"))
+			STR(c->termlist);
+		else if (IS("gui_commands"))
+			STR(c->guilist);
 		else if (IS("print_selection"))
 			BOOL(c->print_selection);
 		else if (IS("shell"))
@@ -720,6 +727,8 @@ lndefaults(LnConf *c)
 	c->case_sensitive = d->case_sensitive;
 	c->sort = d->sort;
 	lncopy(c->terminal, sizeof c->terminal, d->terminal);
+	lncopy(c->termlist, sizeof c->termlist, d->terminal_commands);
+	lncopy(c->guilist, sizeof c->guilist, d->gui_commands);
 	c->print_selection = d->print_selection;
 	lncopy(c->shell, sizeof c->shell, d->shell && *d->shell ? d->shell : "sh");
 	lncopy(c->fallback_icon, sizeof c->fallback_icon, d->fallback_icon);
@@ -974,6 +983,11 @@ static const char lnhelp[] =
 "    Tab                        Switch between apps (.desktop) and $PATH commands\n"
 "    Enter                      Run the selected item\n"
 "    Esc                        Close\n"
+"\n"
+"RUNNING: a $PATH command, and a typed line when nothing matches, opens in\n"
+"        the terminal unless a .desktop entry for the program says it is not\n"
+"        a terminal application (behavior.terminal_commands and\n"
+"        behavior.gui_commands force either way).\n"
 "\n"
 "COLORS: #rgb, #rrggbb or #rrggbbaa. Matched characters and the selection's\n"
 "        outline follow the active task's colour unless highlight_fg or\n"
@@ -2446,7 +2460,9 @@ lnactivate(void)
 	}
 	for (p = lnquery; isspace((unsigned char)*p); p++);
 	if (*p)
-		lnclose(LnPrint, lnquery, NULL);
+		/* nothing matches: what was typed is the command, run by the
+		 * shell (an IPC client gets it printed instead) */
+		lnclose(lnipcfd < 0 && !lnc.print_selection ? LnLine : LnPrint, lnquery, NULL);
 }
 
 static int
@@ -3369,6 +3385,93 @@ lnterminal(int *n)
 	return NULL;
 }
 
+/* Is name one of the words of the space separated list (a path in it
+ * matches by its last component)? */
+static int
+lnlisted(const char *list, const char *name)
+{
+	const char *p = list, *e, *b;
+	size_t n;
+
+	if (!list || !*list || !name || !*name)
+		return 0;
+	n = strlen(name);
+	for (; *p; p = e) {
+		while (isspace((unsigned char)*p))
+			p++;
+		for (e = p; *e && !isspace((unsigned char)*e); e++);
+		for (b = e; b > p && b[-1] != '/'; b--);
+		if ((size_t)(e - b) == n && !strncmp(b, name, n))
+			return 1;
+	}
+	return 0;
+}
+
+/* The first word of a shell line or of an Exec: the program, no directory. */
+static void
+lncmdbase(const char *s, char *out, size_t sz)
+{
+	const char *b, *e;
+
+	out[0] = '\0';
+	if (!s)
+		return;
+	while (isspace((unsigned char)*s))
+		s++;
+	for (e = s; *e && !isspace((unsigned char)*e); e++);
+	for (b = e; b > s && b[-1] != '/'; b--);
+	if (e > b)
+		snprintf(out, sz, "%.*s", (int)(e - b), b);
+}
+
+/* 1 when running the command line cmd has to open a terminal first: the
+ * Terminal= field of the .desktop entry for the same program; without one
+ * it is no GUI application the launcher knows, and a terminal is what a
+ * command of $PATH (or a typed line) most likely wants.
+ * behavior.terminal_commands and behavior.gui_commands win over both. */
+static int
+lnwantsterminal(const char *cmd)
+{
+	char base[PATH_MAX], exec[PATH_MAX];
+	int i;
+
+	lncmdbase(cmd, base, sizeof base);
+	if (!base[0])
+		return 0;
+	if (lnlisted(lnc.termlist, base))
+		return 1;
+	if (lnlisted(lnc.guilist, base))
+		return 0;
+	for (i = 0; i < lnnentries; i++) {
+		lncmdbase(lnentries[i].exec, exec, sizeof exec);
+		if (!strcmp(exec, base))
+			return lnentries[i].terminal;
+	}
+	return 1;
+}
+
+/* argv with the configuration's terminal in front (a console program):
+ * argv is freed; NULL and *err when there is no terminal. */
+static char **
+lninterminal(char **argv, int n, const char **err)
+{
+	char **term, **v;
+	int nt, i;
+
+	if (!(term = lnterminal(&nt))) {
+		*err = "no terminal found; set `behavior.terminal` in the config";
+		return NULL;
+	}
+	v = ecalloc((size_t)(nt + n + 1), sizeof *v);
+	for (i = 0; i < nt; i++)
+		v[i] = term[i];
+	for (i = 0; i < n; i++)
+		v[nt + i] = argv[i];
+	free(term);
+	free(argv);
+	return v;
+}
+
 static void
 lnpush(char ***v, int *n, const char *s)
 {
@@ -3491,7 +3594,7 @@ lnreply(Str *b, const char *output, const char *err, int cancelled)
 static char lnwarnings[512];
 
 /* Close the strip and do what was chosen: outcome LnQuit (cancelled),
- * LnPrint, LnShell, LnCommand or LnApp (text: the entry index); err
+ * LnPrint, LnShell, LnLine, LnCommand or LnApp (text: the entry index); err
  * closes it with an error. The IPC client that opened it gets the reply. */
 static void
 lnclose(int outcome, const char *text, const char *err)
@@ -3521,10 +3624,15 @@ lnclose(int outcome, const char *text, const char *err)
 		out = text;
 		break;
 	case LnShell:
+	case LnLine:
 		argv = ecalloc(4, sizeof *argv);
 		argv[0] = lnstrdup(lnc.shell);
 		argv[1] = lnstrdup("-c");
 		argv[2] = lnstrdup(text);
+		/* a line typed at Mod+d opens a terminal for a console program;
+		 * a dmenu --exec line runs as it is */
+		if (outcome == LnLine && lnwantsterminal(text))
+			argv = lninterminal(argv, 3, &err);
 		break;
 	case LnCommand:
 		if (lnc.print_selection)
@@ -3533,6 +3641,8 @@ lnclose(int outcome, const char *text, const char *err)
 			int n = 0;
 
 			lnpush(&argv, &n, text);
+			if (lnwantsterminal(text))
+				argv = lninterminal(argv, n, &err);
 		}
 		break;
 	case LnApp:

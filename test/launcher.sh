@@ -231,7 +231,8 @@ xdotool type --delay 30 "ln-test-"
 xdotool key Return
 wait $P
 check "Tab lists \$PATH executables" "ln-test-cmd" "$(cat /tmp/ln.out)"
-./dwm-msg launcher >/dev/null 2>&1 </dev/null &
+# a $PATH command is no .desktop application: it runs in the terminal
+./dwm-msg launcher --terminal env >/dev/null 2>&1 </dev/null &
 P=$!
 waitopen
 xdotool key Tab
@@ -248,6 +249,18 @@ xdotool type --delay 30 "ln-test-noexec"
 xdotool key Return
 wait $P
 check "non-executable files are not listed" "ln-test-noexec" "$(cat /tmp/ln.out)"
+# the terminal is told to run it: the terminal logs its argv
+printf '#!/bin/sh\necho "$*" >/tmp/ln-term-args\nexec "$@"\n' >/tmp/lnbin/ln-test-term
+chmod 755 /tmp/lnbin/ln-test-term
+./dwm-msg launcher --terminal "ln-test-term -e" >/dev/null 2>&1 </dev/null &
+P=$!
+waitopen
+xdotool key Tab
+xdotool type --delay 30 "ln-test-cm"
+xdotool key Return
+wait $P
+sleep 0.3
+check "a \$PATH command runs through the terminal" "-e ln-test-cmd" "$(cat /tmp/ln-term-args)"
 
 # 6. dmenu mode
 dmenu 'one\ntwo\nthree\n' tw -p 'Pick: '

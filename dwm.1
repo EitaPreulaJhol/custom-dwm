@@ -186,18 +186,14 @@ in config.h puts blocks left of the status text: built in
 .RB ( blockbattery :
 the charge of the batteries,
 .B +
-while charging, nothing without one;
-.BR blocknet :
-the first interface that is up, wireless with its link quality) or the first
-line a command prints
+while charging, nothing without one) or the first line a command prints
 .RB ( dwm\-volume :
 the volume through wpctl or pactl), each refreshed every
 .I interval
 seconds without holding the bar up. A click on a block runs its click
 command with
 .B $BUTTON
-set (1 left, 2 middle, 3 right, 4 and 5 the wheel; for the volume: mute,
-pavucontrol, louder, quieter) and refreshes it;
+set (1 left, 2 middle, 3 right, 4 and 5 the wheel) and refreshes it;
 .B dwm\-msg block refresh
 .I name
 refreshes one at once. An empty block is not drawn.
@@ -218,7 +214,12 @@ runs,
 .B Escape
 or
 .B Mod\-d
-closes. Matched characters and the selection's outline take the active
+closes. A command of
+.B $PATH
+and a line typed when nothing matches (run with the shell) open a terminal
+for a terminal application (a text file or a terminal tool) and run directly
+for a GUI one, as the application entry says. Matched characters and the
+selection's outline take the active
 task's colour. See
 .B dwm\-msg launcher \-\-help
 and
@@ -226,7 +227,9 @@ and
 .TP
 .B Mod\-f
 Start
-.BR pcmanfm (1).
+.B filebrowser
+in
+.BR st (1).
 .TP
 .B Mod\-Shift\-s
 Start

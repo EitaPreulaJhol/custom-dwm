@@ -52,6 +52,8 @@ typedef struct {
 	int case_sensitive;
 	int sort;
 	const char *terminal;      /* "" = $TERMINAL, then a known terminal */
+	const char *terminal_commands; /* space separated: run these in the terminal */
+	const char *gui_commands;  /* space separated: never do */
 	int print_selection;
 	const char *shell;         /* for "dwm-msg launcher --dmenu --exec" */
 	const char *fallback_icon;

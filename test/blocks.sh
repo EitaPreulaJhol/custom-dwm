@@ -1,9 +1,9 @@
 #!/bin/sh
-# Status blocks: the built-in battery and network blocks (read from a fake
-# /sys and /proc/net/wireless), a command block, refreshes by interval and
-# by dwm-msg, and clicks running the block's command with $BUTTON. Builds a
-# copy of the sources pointing the blocks at the fakes, so the checkout is
-# left as is. Exits non-zero on failure.
+# Status blocks: the built-in battery block (read from a fake /sys) and a
+# command block the test adds, refreshes by interval and by dwm-msg, and
+# clicks running the block's command with $BUTTON. Builds a copy of the
+# sources pointing the blocks at the fakes, so the checkout is left as is.
+# Exits non-zero on failure.
 set -u
 
 rm -rf /tmp/blockssrc
@@ -11,26 +11,16 @@ mkdir -p /tmp/blockssrc
 cp -r /src/. /tmp/blockssrc/
 cd /tmp/blockssrc
 sed -i -e 's|"/sys/class/power_supply"|"/tmp/fake/power"|' \
-	-e 's|"/sys/class/net"|"/tmp/fake/net"|' \
-	-e 's|"/proc/net/wireless"|"/tmp/fake/wireless"|' \
-	-e 's|{ "dwm-volume", NULL }|{ "/tmp/fake/vol.sh", NULL }|' \
-	-e 's|{ "dwm-volume", "click", NULL }|{ "/tmp/fake/vol.sh", "click", NULL }|' config.h
-grep -q '/tmp/fake/vol.sh", "click"' config.h || { echo "statusblocks not found in config.h"; exit 1; }
+	-e 's|^static const StatusBlock statusblocks\[\] = {|static const char *volcmd[] = { "/tmp/fake/vol.sh", NULL };\nstatic const char *volclick[] = { "/tmp/fake/vol.sh", "click", NULL };\n&|' \
+	-e 's|^\t{ "battery",  blockbattery,  NULL,       30,       NULL },|&\n\t{ "volume",   NULL,          volcmd,     5,        volclick },|' config.h
+grep -q 'volclick' config.h || { echo "statusblocks not found in config.h"; exit 1; }
 make -s clean all || exit 1
 cc -O2 -o /tmp/setbg test/setbg.c -lX11 || exit 1
 
 rm -rf /tmp/fake
-mkdir -p /tmp/fake/power/BAT0 /tmp/fake/power/AC /tmp/fake/net/lo /tmp/fake/net/wlan0 /tmp/fake/net/eth0
+mkdir -p /tmp/fake/power/BAT0 /tmp/fake/power/AC
 echo 80 >/tmp/fake/power/BAT0/capacity
 echo Charging >/tmp/fake/power/BAT0/status
-echo up >/tmp/fake/net/wlan0/operstate
-echo down >/tmp/fake/net/eth0/operstate
-echo unknown >/tmp/fake/net/lo/operstate
-cat >/tmp/fake/wireless <<'W'
-Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
- face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22
- wlan0: 0000   50.  -60.  -256        0      0      0      0      0        0
-W
 echo 40 >/tmp/fake/vol
 : >/tmp/fake/mute
 : >/tmp/fake/clicks
@@ -86,11 +76,10 @@ block() { # name field -> value
 
 # 1. what each block shows
 check "volume: the command's first line" "VOL 40%" "$(block volume text)"
-check "network: wireless with its quality" "WIFI 71%" "$(block network text)"
 check "battery: charge, charging" "BAT 80%+" "$(block battery text)"
 check "blocks drawn on the bar" yes "$([ "$(block volume x)" -gt 0 ] && echo yes)"
-check "in order: volume, network, battery" yes \
-	"$([ "$(block volume x)" -lt "$(block network x)" ] && [ "$(block network x)" -lt "$(block battery x)" ] && echo yes)"
+check "in order: battery, volume" yes \
+	"$([ "$(block battery x)" -lt "$(block volume x)" ] && echo yes)"
 
 # 2. dwm-msg block refresh
 echo 55 >/tmp/fake/power/BAT0/capacity
@@ -100,13 +89,15 @@ sleep 0.3
 check "refreshed by dwm-msg" "BAT 55%" "$(block battery text)"
 check "unknown block" yes "$(./dwm-msg block refresh nope 2>&1 | grep -q 'no such block' && echo yes)"
 
-# 3. the network block refreshes by itself (every 5 seconds)
-echo down >/tmp/fake/net/wlan0/operstate
-echo up >/tmp/fake/net/eth0/operstate
+# 3. the command block refreshes by itself (every 5 seconds)
+echo 45 >/tmp/fake/vol
 sleep 5.5
-check "interval refresh: wired" "ETH up" "$(block network text)"
+check "interval refresh: the command runs again" "VOL 45%" "$(block volume text)"
 
 # 4. a click runs the block's command with $BUTTON, then refreshes it
+echo 40 >/tmp/fake/vol
+./dwm-msg block refresh volume >/dev/null
+sleep 0.3
 X=$(($(block volume x) + 10))
 xdotool mousemove $X 9 click 1
 sleep 0.8

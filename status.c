@@ -3,9 +3,9 @@
  * Status blocks, included by dwm.c (like ipc.c).
  *
  * statusblocks[] in config.h puts blocks left of the status text (the
- * clock that dwm-clock sets with xsetroot): each one is built in (battery,
- * network: read from /sys and /proc, no process) or the first line a
- * command prints, refreshed every `interval` seconds. Commands run in the
+ * clock that dwm-clock sets with xsetroot): each one is built in (battery:
+ * read from /sys, no process) or the first line a command prints, refreshed
+ * every `interval` seconds. Commands run in the
  * background: run() waits for their output with the X connection, so a
  * slow one never holds the bar up. A click on a block runs its click
  * command with $BUTTON set (1 left, 2 middle, 3 right, 4 and 5 the wheel)
@@ -100,63 +100,6 @@ blockbattery(char *out, size_t size)
 	closedir(d);
 	if (n)
 		snprintf(out, size, "BAT %d%%%s", sum / n, charging ? "+" : "");
-}
-
-/* Link quality (0..100) of a wireless interface from blockwireless
- * (/proc/net/wireless), -1 when it is not listed there. */
-static int
-wifiquality(const char *ifname)
-{
-	FILE *f;
-	char line[256], *p;
-	size_t l = strlen(ifname);
-	float q;
-	int pct = -1;
-
-	if (!(f = fopen(blockwireless, "r")))
-		return -1;
-	while (fgets(line, sizeof line, f)) {
-		for (p = line; *p == ' '; p++);
-		if (strncmp(p, ifname, l) || p[l] != ':')
-			continue;
-		/* iface: status link level noise ...; link is out of 70 */
-		if (sscanf(p + l + 1, " %*s %f", &q) == 1)
-			pct = MAX(0, MIN(100, (int)(q * 100 / 70 + 0.5)));
-		break;
-	}
-	fclose(f);
-	return pct;
-}
-
-/* Built in: the first interface that is up (blocknetdir), wireless with
- * its link quality, else wired; "NET down" when none is. */
-static void
-blocknet(char *out, size_t size)
-{
-	DIR *d;
-	struct dirent *e;
-	char path[PATH_MAX], v[64];
-	int q, wired = 0;
-
-	snprintf(out, size, "NET down");
-	if (!(d = opendir(blocknetdir)))
-		return;
-	while ((e = readdir(d))) {
-		if (e->d_name[0] == '.' || !strcmp(e->d_name, "lo"))
-			continue;
-		snprintf(path, sizeof path, "%s/%s/operstate", blocknetdir, e->d_name);
-		if (!readline(path, v, sizeof v) || strcmp(v, "up"))
-			continue;
-		if ((q = wifiquality(e->d_name)) >= 0) {
-			snprintf(out, size, "WIFI %d%%", q);
-			closedir(d);
-			return;
-		}
-		wired = 1;
-	}
-	closedir(d);
-	if (wired)
-		snprintf(out, size, "ETH up");
 }
 
 /* Stop block i's command (it ran too long, or dwm is going). */

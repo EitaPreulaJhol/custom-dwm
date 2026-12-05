@@ -594,7 +594,6 @@ static int blocktimeout(void);
 static int drawblocks(Monitor *m, int right);
 static void blockclicked(int i, unsigned int button);
 static void blockbattery(char *out, size_t size);
-static void blocknet(char *out, size_t size);
 static const char *blockrefresh(const char *name);
 static void blocksetup(void);
 static void blockcleanup(void);

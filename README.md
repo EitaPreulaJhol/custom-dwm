@@ -65,15 +65,13 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   on the focused window.
 - **Status blocks** - `statusblocks` in `config.h` puts blocks left of the
   clock: built in (`blockbattery`: the batteries' charge, `+` while
-  charging, nothing without one; `blocknet`: the first interface that is up,
-  wireless with its link quality, read from `/sys` and `/proc`, no process)
-  or the first line a command prints (`dwm-volume`: the volume through
-  `wpctl`, or `pactl`), each refreshed every `interval` seconds; commands run
-  in the background, so a slow one never holds the bar up. A click runs the
-  block's click command with `$BUTTON` set (volume: left mutes, right opens
-  pavucontrol, the wheel changes it) and refreshes it; `dwm-msg block
-  refresh NAME` refreshes one at once (for volume keys). Empty blocks are not
-  drawn.
+  charging, nothing without one) or the first line a command prints (e.g.
+  `dwm-volume`, the volume through `wpctl`, or `pactl`), each refreshed
+  every `interval` seconds; commands run in the background, so a slow one
+  never holds the bar up. A click runs the block's click command with
+  `$BUTTON` set (1 left, 2 middle, 3 right, 4 and 5 the wheel) and refreshes
+  it; `dwm-msg block refresh NAME` refreshes one at once (for volume keys).
+  Empty blocks are not drawn.
 - **Window menu** - `Button3` on a taskbar entry, a title bar or a tab, or
   `Alt+Space` for the focused window: Minimize, Floating, Sticky and
   Fullscreen (checked when on), a row of tags and a row of tasks to send the
@@ -147,7 +145,11 @@ dwm 6.8 with the look and key bindings of my default i3 session (mostly for back
   matching, sorted by score; `NoDisplay`, `Hidden`, `TryExec`,
   `OnlyShowIn`/`NotShowIn` and localized names are honoured, and `Exec`
   field codes, `Terminal=true` and `Path=` when launching. `Tab` switches to
-  the executables of `$PATH`. Keys: `Return` runs, `Escape` (or `Mod+d`)
+  the executables of `$PATH`; one of those, and a line typed when nothing
+  matches (run with the shell), opens a terminal first unless a `.desktop`
+  entry for the program says it is not a terminal application
+  (`behavior.terminal_commands` and `behavior.gui_commands` force either
+  way). Keys: `Return` runs, `Escape` (or `Mod+d`)
   closes, arrows/`Ctrl+N`/`Ctrl+P`/`PgUp`/`PgDn` move, `Home`/`End`,
   `Ctrl+A E B F H D W U K`, `Alt+B F`, `Ctrl+arrows`, click and wheel.
   Matched characters and the selection's outline take the active task's
@@ -309,7 +311,7 @@ keeps crashing) and logs its errors to `~/.dwm/dwm.log`. `dwm-restart` and
 | Binding | Action |
 |---|---|
 | `Mod+Return` | start `st` |
-| `Mod+f` / `Mod+d` | pcmanfm / launcher (built in; `Mod+d` again closes it) |
+| `Mod+f` / `Mod+d` | filebrowser (in `st`) / launcher (built in; `Mod+d` again closes it) |
 | `Mod+Shift+s` | flameshot |
 | `Mod+q` | close the focused window |
 | `Mod+arrows` | focus left/down/up/right through the tree (tabs are left/right, stacked rows up/down) |

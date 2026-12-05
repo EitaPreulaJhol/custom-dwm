@@ -106,7 +106,9 @@ static const LauncherConfig launcherdefaults = {
 	/* [behavior] */
 	.match_mode = "fuzzy",          /* prefix | substring | fuzzy */
 	.case_sensitive = 0, .sort = 1,
-	.terminal = "",                 /* "" = $TERMINAL, then a known terminal */
+	.terminal = "st -e",              /* "" = $TERMINAL, then a known terminal */
+	.terminal_commands = "",        /* commands a $PATH item or a typed line always opens in the terminal */
+	.gui_commands = "",             /* commands it never does (GUI programs without a .desktop entry) */
 	.print_selection = 0,
 	.shell = "/bin/sh",             /* dwm-msg launcher --dmenu --exec */
 	.fallback_icon = "application-x-executable",
@@ -155,20 +157,13 @@ static const char *noswallow[] = { "Xephyr", "Xmessage" }; /* never swallow for 
 static const int swallowfloating = 0; /* 1: floating windows (dialogs...) swallow too */
 
 /* status blocks, left of the status text (the clock): built in
- * (blockbattery, blocknet) or the first line a command prints, refreshed
- * every interval seconds (0: only by dwm-msg block refresh NAME). A click
- * runs the block's click command with $BUTTON set (1 left, 2 middle,
- * 3 right, 4/5 wheel) and refreshes it. Empty blocks are not drawn. */
+ * (blockbattery) or the first line a command prints, refreshed every
+ * interval seconds (0: only by dwm-msg block refresh NAME). A click runs
+ * the block's click command with $BUTTON set (1 left, 2 middle, 3 right,
+ * 4/5 wheel) and refreshes it. Empty blocks are not drawn. */
 static const char blockpowerdir[] = "/sys/class/power_supply"; /* blockbattery: BAT* in here */
-static const char blocknetdir[] = "/sys/class/net";             /* blocknet: interfaces */
-static const char blockwireless[] = "/proc/net/wireless";       /* blocknet: link quality */
-static const char *volumecmd[]  = { "dwm-volume", NULL };          /* integration/dwm-volume */
-static const char *volumeclick[] = { "dwm-volume", "click", NULL };
-static const char *netclick[]   = { "nm-connection-editor", NULL };
 static const StatusBlock statusblocks[] = {
 	/* name       built in       command     interval  click */
-	{ "volume",   NULL,          volumecmd,  5,        volumeclick },
-	{ "network",  blocknet,      NULL,       5,        netclick },
 	{ "battery",  blockbattery,  NULL,       30,       NULL },
 };
 
@@ -187,7 +182,8 @@ static const StatusBlock statusblocks[] = {
 
 /* commands */
 static const char *termcmd[]  = { "st", NULL };
-static const char *filecmd[]  = { "pcmanfm", NULL };
+/* filebrowser is a file manager for the terminal: it needs st */
+static const char *filecmd[]  = { "st", "-e", "filebrowser", NULL };
 static const char *shotcmd[]  = { "flameshot", "gui", NULL };
 static const char *exitcmd[]  = { "dwm-exit", NULL };
 static const char *calendarcmd[] = { "/bin/sh", "-c",
@@ -197,7 +193,7 @@ static const Key keys[] = {
 	/* modifier                     key        function        argument */
 	/* i3: $mod+Return exec st */
 	{ MODKEY,                       XK_Return, spawn,          {.v = termcmd } },
-	/* i3: $mod+f exec pcmanfm */
+	/* i3: $mod+f exec filebrowser (in st: it is a terminal app) */
 	{ MODKEY,                       XK_f,      spawn,          {.v = filecmd } },
 	/* i3: $mod+Shift+s exec flameshot gui */
 	{ MODKEY|ShiftMask,             XK_s,      spawn,          {.v = shotcmd } },
